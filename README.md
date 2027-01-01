@@ -46,7 +46,7 @@ See [COMPATIBILITY.md](COMPATIBILITY.md) for the full compatibility matrix and p
 | **FTMS** | `0x1826` | Supported | Standard Bluetooth SIG Fitness Machine Service with `2AD5` / `0x03` incline and `Reset (0x01)` retry |
 | **KingSmith** | `0xFE00` | Supported | WalkingPad start/stop/speed + **Manual / Auto** foot-sensing modes |
 | **Serial OEM** | `0xFFE0` | Supported | FitShow-framed UART bridge for DeerRun / PitPat / WellFit / HM-10 clones |
-| **Sole / Spirit** | ISSC UART | Supported | Sole, Spirit, and XTERRA treadmills (speed, incline, built-in HR) |
+| **Sole / Spirit** | ISSC UART | Supported | Sole, Spirit, and XTERRA treadmills (speed & incline) |
 | **Domyos** | ISSC UART | Supported | Decathlon Domyos T520 / T900 / Run100E / Run500 series |
 
 Have a treadmill that doesn't work yet? Open **Settings & Diagnostics → Record Remote (15s)** (or **Copy Diagnostics**) and file an issue using the [New Treadmill / Protocol Support](.github/ISSUE_TEMPLATE/new-treadmill-support.md) template.
@@ -54,12 +54,10 @@ Have a treadmill that doesn't work yet? Open **Settings & Diagnostics → Record
 ## Features
 
 - **Multi-protocol BLE engine** across 6 protocol families with automatic detection, live protocol switching, and **per-device quirk profiles** (`mph` console scaling, force soft-pause, disable incline)
-- **Bluetooth Heart Rate Monitor (`0x180D`)** — pair a chest strap or watch alongside the treadmill for live BPM, zone indicator, history tracking, and TCX heart rate export
 - **Daily goals & streaks** — circular daily walk goal ring with current & best streak tracking right on the History tab
 - **macOS menu bar mini-controller** — live speed/time in the menu bar with Start/Pause/Stop and `±0.1 / ±0.5` speed controls while working
 - **Record Remote (15s)** — one-tap raw BLE packet capture for onboarding new treadmill models from their physical remote
 - **6 curated color themes** — Emerald (default), Ocean, Sunset Amber, Violet, Volt Lime, and pure OLED Black, each with System / Dark / Light modes (danger-red is reserved exclusively for Stop)
-- **Built-in Demo Mode** — explore the full UI, live telemetry, intervals, history chart, and themes without connecting a treadmill (accessible from the scanner screen or Settings; never modifies saved history)
 - **Responsive UI** — single-column layout on phones, two-column dashboard with `NavigationRail` on tablets and macOS desktop
 - **Live telemetry** — animated speed gauge arc with tick marks, soft glow, and target marker; extra-large glanceable Time & Distance readouts, Pace (`min/km` or `min/mi`), and Calories
 - **Timers & interval workouts** — quick countdown timers (`10m`–`60m` or custom) with auto-stop, built-in steady/interval/pyramid plans with visual speed profile bars, segmented progress indicator, and custom multi-interval editor

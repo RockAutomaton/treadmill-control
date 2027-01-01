@@ -14,8 +14,6 @@ class WorkoutSessionRecord {
     this.completedPlan = false,
     this.elevationGainMeters = 0,
     this.maxInclinePercent = 0,
-    this.avgHeartRateBpm,
-    this.maxHeartRateBpm,
   });
 
   final String id;
@@ -30,8 +28,6 @@ class WorkoutSessionRecord {
   final bool completedPlan;
   final double elevationGainMeters;
   final double maxInclinePercent;
-  final int? avgHeartRateBpm;
-  final int? maxHeartRateBpm;
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -46,8 +42,6 @@ class WorkoutSessionRecord {
         'completedPlan': completedPlan,
         'elevationGainMeters': elevationGainMeters,
         'maxInclinePercent': maxInclinePercent,
-        if (avgHeartRateBpm != null) 'avgHeartRateBpm': avgHeartRateBpm,
-        if (maxHeartRateBpm != null) 'maxHeartRateBpm': maxHeartRateBpm,
       };
 
   factory WorkoutSessionRecord.fromJson(Map<String, dynamic> json) {
@@ -70,8 +64,6 @@ class WorkoutSessionRecord {
       elevationGainMeters:
           (json['elevationGainMeters'] as num?)?.toDouble() ?? 0,
       maxInclinePercent: (json['maxInclinePercent'] as num?)?.toDouble() ?? 0,
-      avgHeartRateBpm: (json['avgHeartRateBpm'] as num?)?.toInt(),
-      maxHeartRateBpm: (json['maxHeartRateBpm'] as num?)?.toInt(),
     );
   }
 
@@ -81,7 +73,7 @@ class WorkoutSessionRecord {
   static String toCsv(List<WorkoutSessionRecord> records) {
     final buf = StringBuffer();
     buf.writeln(
-      'started_at,ended_at,workout_name,duration_seconds,distance_km,avg_speed_kmh,max_speed_kmh,calories,completed_plan,elevation_gain_m,max_incline_percent,avg_hr_bpm,max_hr_bpm',
+      'started_at,ended_at,workout_name,duration_seconds,distance_km,avg_speed_kmh,max_speed_kmh,calories,completed_plan,elevation_gain_m,max_incline_percent',
     );
     for (final r in records) {
       final escapedName = '"${r.workoutName.replaceAll('"', '""')}"';
@@ -98,8 +90,6 @@ class WorkoutSessionRecord {
           r.completedPlan,
           r.elevationGainMeters.toStringAsFixed(1),
           r.maxInclinePercent.toStringAsFixed(1),
-          r.avgHeartRateBpm ?? '',
-          r.maxHeartRateBpm ?? '',
         ].join(','),
       );
     }

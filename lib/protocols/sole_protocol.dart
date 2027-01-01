@@ -98,7 +98,7 @@ class SoleProtocol {
     final seconds = bytes[4] & 0xFF;
     final distMeters = (((bytes[5] & 0xFF) << 8) | (bytes[6] & 0xFF)) * 10.0;
     final calories = ((bytes[7] & 0xFF) << 8) | (bytes[8] & 0xFF);
-    final hr = bytes[9] & 0xFF;
+    // bytes[9] is built-in HR; ignored.
     final speedKmh = (bytes[10] & 0xFF) / 10.0;
     final incline = (bytes[11] & 0xFF).toDouble();
 
@@ -109,7 +109,6 @@ class SoleProtocol {
       elapsedSeconds: (minutes * 60) + seconds,
       distanceMeters: distMeters,
       calories: calories,
-      heartRateBpm: hr > 0 ? hr : existing.heartRateBpm,
     );
   }
 }

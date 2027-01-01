@@ -1,8 +1,12 @@
+// ignore_for_file: invalid_use_of_visible_for_testing_member
+
 import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:treadmill_control/models/treadmill_types.dart';
+import 'package:treadmill_control/models/workout_history.dart';
 import 'package:treadmill_control/models/workout_plan.dart';
 import 'package:treadmill_control/screens/home_screen.dart';
 import 'package:treadmill_control/screens/settings_sheet.dart';
@@ -102,6 +106,82 @@ Future<void> _precacheLogo(WidgetTester tester, String assetPath) async {
   });
 }
 
+List<WorkoutSessionRecord> _sampleHistory() {
+  final now = DateTime.now();
+  return [
+    WorkoutSessionRecord(
+      id: 'walk_1',
+      startedAt: now.subtract(const Duration(hours: 3)),
+      endedAt: now.subtract(const Duration(hours: 2, minutes: 30)),
+      durationSeconds: 1800,
+      distanceMeters: 2150,
+      calories: 118,
+      avgSpeedKmh: 4.3,
+      maxSpeedKmh: 5.0,
+      workoutName: '30 min Pyramid Walk',
+      completedPlan: true,
+    ),
+    WorkoutSessionRecord(
+      id: 'walk_2',
+      startedAt: now.subtract(const Duration(days: 1, hours: 2)),
+      endedAt: now.subtract(const Duration(days: 1, hours: 1, minutes: 40)),
+      durationSeconds: 1200,
+      distanceMeters: 1240,
+      calories: 68,
+      avgSpeedKmh: 3.7,
+      maxSpeedKmh: 4.5,
+      workoutName: '20 min Interval Walk',
+      completedPlan: true,
+    ),
+    WorkoutSessionRecord(
+      id: 'walk_3',
+      startedAt: now.subtract(const Duration(days: 2, hours: 5)),
+      endedAt: now.subtract(const Duration(days: 2, hours: 4, minutes: 20)),
+      durationSeconds: 2400,
+      distanceMeters: 2400,
+      calories: 132,
+      avgSpeedKmh: 3.6,
+      maxSpeedKmh: 4.0,
+      workoutName: 'Free Walk',
+    ),
+    WorkoutSessionRecord(
+      id: 'walk_4',
+      startedAt: now.subtract(const Duration(days: 3, hours: 4)),
+      endedAt: now.subtract(const Duration(days: 3, hours: 3, minutes: 30)),
+      durationSeconds: 1800,
+      distanceMeters: 1650,
+      calories: 91,
+      avgSpeedKmh: 3.3,
+      maxSpeedKmh: 3.5,
+      workoutName: '30 min Steady Walk',
+      completedPlan: true,
+    ),
+    WorkoutSessionRecord(
+      id: 'walk_5',
+      startedAt: now.subtract(const Duration(days: 5, hours: 6)),
+      endedAt: now.subtract(const Duration(days: 5, hours: 5, minutes: 45)),
+      durationSeconds: 900,
+      distanceMeters: 780,
+      calories: 43,
+      avgSpeedKmh: 3.1,
+      maxSpeedKmh: 3.6,
+      workoutName: '15 min Timer',
+      completedPlan: true,
+    ),
+    WorkoutSessionRecord(
+      id: 'walk_6',
+      startedAt: now.subtract(const Duration(days: 6, hours: 3)),
+      endedAt: now.subtract(const Duration(days: 6, hours: 2, minutes: 25)),
+      durationSeconds: 2100,
+      distanceMeters: 1960,
+      calories: 108,
+      avgSpeedKmh: 3.4,
+      maxSpeedKmh: 4.2,
+      workoutName: 'Free Walk',
+    ),
+  ];
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -114,11 +194,19 @@ void main() {
     final ble = TreadmillBleController(enableBle: false);
     addTearDown(ble.dispose);
     ble.setThemePreset(AppThemePreset.emerald);
-    await ble.enterDemoMode(
-      startRunning: true,
+    ble.seedPreviewState(
+      deviceName: 'FS-C3FD07',
       activePlan: WorkoutPlan.builtInPlans[1], // 20 min Interval Walk
-      initialElapsedSeconds: 872, // 14:32
-      tickTimer: false,
+      fastForwardSeconds: 872, // 14:32
+      targetSpeed: 3.5,
+      previewTelemetry: const TreadmillTelemetry(
+        runState: TreadmillRunState.running,
+        speedKmh: 3.5,
+        elapsedSeconds: 872,
+        distanceMeters: 848,
+        calories: 47,
+      ),
+      previewHistory: _sampleHistory(),
     );
 
     await tester.pumpWidget(
@@ -142,12 +230,19 @@ void main() {
     final ble = TreadmillBleController(enableBle: false);
     addTearDown(ble.dispose);
     ble.setThemePreset(AppThemePreset.ocean);
-    await ble.enterDemoMode(
-      startRunning: true,
+    ble.seedPreviewState(
+      deviceName: 'FS-C3FD07',
       activePlan: WorkoutPlan.builtInPlans[2], // 30 min Pyramid Walk
-      initialElapsedSeconds: 615,
-      initialSpeedKmh: 4.5,
-      tickTimer: false,
+      fastForwardSeconds: 615,
+      targetSpeed: 4.5,
+      previewTelemetry: const TreadmillTelemetry(
+        runState: TreadmillRunState.running,
+        speedKmh: 4.5,
+        elapsedSeconds: 615,
+        distanceMeters: 769,
+        calories: 42,
+      ),
+      previewHistory: _sampleHistory(),
     );
 
     await tester.pumpWidget(
@@ -173,9 +268,9 @@ void main() {
     final ble = TreadmillBleController(enableBle: false);
     addTearDown(ble.dispose);
     ble.setThemePreset(AppThemePreset.violet);
-    await ble.enterDemoMode(
-      startRunning: false,
-      tickTimer: false,
+    ble.seedPreviewState(
+      deviceName: 'FS-C3FD07',
+      previewHistory: _sampleHistory(),
     );
 
     await tester.pumpWidget(
@@ -202,7 +297,10 @@ void main() {
     addTearDown(ble.dispose);
     ble.setThemeMode(ThemeMode.dark);
     ble.setThemePreset(AppThemePreset.emerald);
-    await ble.enterDemoMode(startRunning: false, tickTimer: false);
+    ble.seedPreviewState(
+      deviceName: 'FS-C3FD07',
+      previewHistory: _sampleHistory(),
+    );
 
     await tester.pumpWidget(
       _buildAppShell(
@@ -224,11 +322,19 @@ void main() {
     final ble = TreadmillBleController(enableBle: false);
     addTearDown(ble.dispose);
     ble.setThemePreset(AppThemePreset.emerald);
-    await ble.enterDemoMode(
-      startRunning: true,
+    ble.seedPreviewState(
+      deviceName: 'FS-C3FD07',
       activePlan: WorkoutPlan.builtInPlans[1], // 20 min Interval Walk
-      initialElapsedSeconds: 872, // 14:32
-      tickTimer: false,
+      fastForwardSeconds: 872, // 14:32
+      targetSpeed: 3.5,
+      previewTelemetry: const TreadmillTelemetry(
+        runState: TreadmillRunState.running,
+        speedKmh: 3.5,
+        elapsedSeconds: 872,
+        distanceMeters: 848,
+        calories: 47,
+      ),
+      previewHistory: _sampleHistory(),
     );
 
     await tester.pumpWidget(

@@ -59,7 +59,7 @@ class HistoryView extends StatelessWidget {
     List<WorkoutSessionRecord>? subset,
     Rect? shareOrigin,
   }) async {
-    final list = subset ?? controller.visibleHistory;
+    final list = subset ?? controller.workoutHistory;
     if (list.isEmpty) return;
     final isSingle = subset != null && subset.length == 1;
     final filename = WorkoutExport.filenameFor(
@@ -111,7 +111,7 @@ class HistoryView extends StatelessWidget {
   }
 
   Future<void> _openExportSheet(BuildContext context) async {
-    final records = controller.visibleHistory;
+    final records = controller.workoutHistory;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -139,9 +139,7 @@ class HistoryView extends StatelessWidget {
                     ),
                     const Spacer(),
                     Text(
-                      controller.isDemoMode
-                          ? '${records.length} demo walks'
-                          : '${records.length} walk${records.length == 1 ? '' : 's'}',
+                      '${records.length} walk${records.length == 1 ? '' : 's'}',
                       style: Theme.of(sheetContext)
                           .textTheme
                           .bodySmall
@@ -392,7 +390,7 @@ class HistoryView extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final stats = controller.historyStats;
     final unit = controller.speedUnit;
-    final records = controller.visibleHistory;
+    final records = controller.workoutHistory;
     final goal = controller.dailyGoalProgress;
 
     return Column(
@@ -423,28 +421,6 @@ class HistoryView extends StatelessWidget {
                             fontWeight: FontWeight.w700,
                           ),
                     ),
-                    if (controller.isDemoMode) ...[
-                      const Spacer(),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: cs.primary.withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          'DEMO DATA',
-                          style: TextStyle(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.6,
-                            color: cs.primary,
-                          ),
-                        ),
-                      ),
-                    ],
                   ],
                 ),
                 const SizedBox(height: 12),
@@ -661,34 +637,6 @@ class HistoryView extends StatelessWidget {
                                   fontSize: 10,
                                   fontWeight: FontWeight.w700,
                                   color: cs.onSurfaceVariant,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
-                          if (record.avgHeartRateBpm != null) ...[
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: AppSemanticColors.stopRed(
-                                  Theme.of(context).brightness,
-                                ).withValues(alpha: 0.14),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                '♥ ${record.avgHeartRateBpm}',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppSemanticColors.stopRed(
-                                    Theme.of(context).brightness,
-                                  ),
                                   fontFeatures: const [
                                     FontFeature.tabularFigures(),
                                   ],

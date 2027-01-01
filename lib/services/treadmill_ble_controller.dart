@@ -20,7 +20,6 @@ import '../models/workout_session_tracker.dart';
 import '../protocols/domyos_protocol.dart';
 import '../protocols/fitshow_protocol.dart';
 import '../protocols/ftms_protocol.dart';
-import '../protocols/heart_rate_protocol.dart';
 import '../protocols/kingsmith_protocol.dart';
 import '../protocols/protocol_registry.dart';
 import '../protocols/serial_ffe0_protocol.dart';
@@ -82,7 +81,6 @@ class TreadmillBleController extends ChangeNotifier {
   bool isConnected = false;
   bool isConnecting = false;
   bool isReconnecting = false;
-  bool isDemoMode = false;
   int reconnectAttempt = 0;
   int get maxReconnectAttempts => _reconnectDelaysSec.length;
   String? reconnectingDeviceName;
@@ -103,33 +101,19 @@ class TreadmillBleController extends ChangeNotifier {
   SpeedRange speedRange = SpeedRange.defaultRange;
   double targetInclinePercent = 0.0;
   InclineRange inclineRange = InclineRange.unsupported;
-  bool demoSimulateIncline = false;
-  bool demoSimulateHeartRate = false;
   KingSmithMode kingSmithMode = KingSmithMode.manual;
   int dailyGoalMinutes = 30;
   Map<String, DeviceProfile> deviceProfiles = {};
   DeviceProfile? get activeDeviceProfile =>
-      savedDeviceId != null && !isDemoMode ? deviceProfiles[savedDeviceId] : null;
+      savedDeviceId != null ? deviceProfiles[savedDeviceId] : null;
   DailyGoalProgress get dailyGoalProgress => DailyGoalProgress.compute(
-        visibleHistory,
+        workoutHistory,
         targetMinutes: dailyGoalMinutes,
         activeSessionSeconds: telemetry.runState == TreadmillRunState.running ||
                 telemetry.runState == TreadmillRunState.paused
             ? _session.totalElapsedSeconds
             : 0,
       );
-
-  // Heart rate monitor (BLE 0x180D) state
-  bool isScanningHr = false;
-  bool isHrConnected = false;
-  String? connectedHrName;
-  int? liveHeartRateBpm;
-  final Map<String, DiscoveredTreadmill> _discoveredHrById = {};
-  List<DiscoveredTreadmill> get discoveredHrDevices {
-    final list = _discoveredHrById.values.toList();
-    list.sort((a, b) => b.rssi.compareTo(a.rssi));
-    return list;
-  }
 
   // Record Remote (15s raw RX diagnostics capture)
   bool isRecordingRemote = false;
@@ -142,11 +126,8 @@ class TreadmillBleController extends ChangeNotifier {
   List<WorkoutPlan> customWorkouts = [];
   List<WorkoutPlan> get allWorkouts => [...WorkoutPlan.builtInPlans, ...customWorkouts];
   List<WorkoutSessionRecord> workoutHistory = [];
-  List<WorkoutSessionRecord> _demoHistory = [];
-  List<WorkoutSessionRecord> get visibleHistory =>
-      isDemoMode ? _demoHistory : workoutHistory;
   WorkoutHistoryStats get historyStats =>
-      WorkoutHistoryStats.fromRecords(visibleHistory);
+      WorkoutHistoryStats.fromRecords(workoutHistory);
   List<BleLogEntry> logs = [];
   String? lastError;
 
@@ -170,15 +151,8 @@ class TreadmillBleController extends ChangeNotifier {
   Timer? _ftmsStartFallbackTimer;
   Timer? _reconnectTimer;
   Timer? _idleReleaseTimer;
-  Timer? _demoTimer;
   Timer? _remoteRecordTimer;
-  BluetoothDevice? _hrDevice;
-  StreamSubscription<List<int>>? _hrNotifySub;
-  StreamSubscription<BluetoothConnectionState>? _hrConnStateSub;
   bool _ftmsRetriedAfterReset = false;
-  int _sessionHrSum = 0;
-  int _sessionHrSamples = 0;
-  int _sessionMaxHrBpm = 0;
   bool _triedAndroidLocationFallback = false;
   DateTime? _lastRxAt;
   DateTime? _pollingStartedAt;
@@ -306,10 +280,6 @@ class TreadmillBleController extends ChangeNotifier {
         );
         _discoveredById[id] = entry;
 
-        if (services.contains(HeartRateProtocol.serviceUuid)) {
-          _discoveredHrById[id] = entry;
-        }
-
         if (autoReconnect &&
             !_userDisconnected &&
             !isConnected &&
@@ -331,12 +301,6 @@ class TreadmillBleController extends ChangeNotifier {
     if (device != null) {
       unawaited(device.disconnect().catchError((_) {}));
     }
-    final hrDevice = _hrDevice;
-    if (hrDevice != null) {
-      unawaited(hrDevice.disconnect().catchError((_) {}));
-    }
-    _hrNotifySub?.cancel();
-    _hrConnStateSub?.cancel();
     _remoteRecordTimer?.cancel();
     _adapterSub?.cancel();
     _scanSub?.cancel();
@@ -403,7 +367,6 @@ class TreadmillBleController extends ChangeNotifier {
 
   void _syncClockTicker() {
     final shouldTick = isConnected &&
-        !isDemoMode &&
         telemetry.runState == TreadmillRunState.running &&
         !_session.isSoftPaused;
     if (!shouldTick) {
@@ -422,7 +385,7 @@ class TreadmillBleController extends ChangeNotifier {
   }
 
   void _syncWorkoutTimer() {
-    final shouldRun = workoutRunner.hasActivePlan && isConnected && !isDemoMode;
+    final shouldRun = workoutRunner.hasActivePlan && isConnected;
     if (!shouldRun) {
       _workoutTimer?.cancel();
       _workoutTimer = null;
@@ -728,113 +691,6 @@ class TreadmillBleController extends ChangeNotifier {
     );
   }
 
-  Future<void> startHrScan() async {
-    if (!await _ensurePermissions()) return;
-    if (adapterState != BluetoothAdapterState.on) {
-      lastError = 'Bluetooth is $adapterStateLabel';
-      _notify();
-      return;
-    }
-    _discoveredHrById.clear();
-    isScanningHr = true;
-    _notify();
-    try {
-      await FlutterBluePlus.startScan(
-        withServices: [Guid('180D')],
-        timeout: const Duration(seconds: 12),
-      );
-    } catch (e) {
-      _log('ERR', 'HR scan failed: $e');
-    } finally {
-      isScanningHr = false;
-      _notify();
-    }
-  }
-
-  Future<void> stopHrScan() async {
-    isScanningHr = false;
-    await stopScan();
-    _notify();
-  }
-
-  Future<void> connectHr(DiscoveredTreadmill target) async {
-    if (!await _ensurePermissions()) return;
-    await stopHrScan();
-    await disconnectHr();
-    _hrDevice = target.device;
-    connectedHrName = target.name;
-    _log('INFO', 'Connecting HR monitor: ${target.name}');
-    _notify();
-
-    _hrConnStateSub = target.device.connectionState.listen((state) {
-      if (state == BluetoothConnectionState.disconnected && isHrConnected) {
-        _log('INFO', 'HR monitor disconnected');
-        unawaited(disconnectHr());
-      }
-    });
-
-    try {
-      await target.device.connect(
-        license: License.nonprofit,
-        timeout: const Duration(seconds: 10),
-      );
-      final services = await target.device.discoverServices();
-      for (final svc in services) {
-        if (normalizeBleUuid(svc.uuid.str) == HeartRateProtocol.serviceUuid) {
-          for (final ch in svc.characteristics) {
-            if (normalizeBleUuid(ch.uuid.str) ==
-                HeartRateProtocol.measurementUuid) {
-              _hrNotifySub = ch.onValueReceived.listen((data) {
-                final sample = HeartRateProtocol.decodeMeasurement(data);
-                if (sample != null && sample.bpm > 0) {
-                  liveHeartRateBpm = sample.bpm;
-                  telemetry = telemetry.copyWith(heartRateBpm: sample.bpm);
-                  if (telemetry.runState == TreadmillRunState.running) {
-                    _sessionHrSum += sample.bpm;
-                    _sessionHrSamples++;
-                    if (sample.bpm > _sessionMaxHrBpm) {
-                      _sessionMaxHrBpm = sample.bpm;
-                    }
-                  }
-                  _notify();
-                }
-              });
-              await ch.setNotifyValue(true);
-              isHrConnected = true;
-              _log('INFO', 'HR notifications enabled on ${target.name}');
-              _notify();
-              return;
-            }
-          }
-        }
-      }
-      _log('ERR', 'HR service 180D/2A37 not found on ${target.name}');
-      await disconnectHr();
-    } catch (e) {
-      _log('ERR', 'HR connect failed: $e');
-      await disconnectHr();
-    }
-  }
-
-  Future<void> disconnectHr() async {
-    await _hrNotifySub?.cancel();
-    _hrNotifySub = null;
-    await _hrConnStateSub?.cancel();
-    _hrConnStateSub = null;
-    final dev = _hrDevice;
-    _hrDevice = null;
-    if (dev != null) {
-      try {
-        await dev.disconnect();
-      } catch (_) {}
-    }
-    isHrConnected = false;
-    connectedHrName = null;
-    liveHeartRateBpm = null;
-    telemetry = telemetry.copyWith(clearHeartRate: true);
-    _notify();
-  }
-
   Future<void> startRemoteRecording({
     void Function(String report)? onComplete,
   }) async {
@@ -873,9 +729,6 @@ class TreadmillBleController extends ChangeNotifier {
     _sessionElevationGainMeters = 0;
     _sessionMaxInclinePercent = 0;
     _lastElevationDistanceMeters = 0;
-    _sessionHrSum = 0;
-    _sessionHrSamples = 0;
-    _sessionMaxHrBpm = 0;
     _sessionWorkoutName = null;
     _sessionRecorded = false;
   }
@@ -886,15 +739,7 @@ class TreadmillBleController extends ChangeNotifier {
       targetInclinePercent = 0.0;
       return;
     }
-    if (isDemoMode) {
-      inclineRange = demoSimulateIncline
-          ? const InclineRange(
-              minPercent: 0,
-              maxPercent: 12,
-              incrementPercent: 0.5,
-            )
-          : InclineRange.unsupported;
-    } else if (activeProtocol == TreadmillProtocol.ftms) {
+    if (activeProtocol == TreadmillProtocol.ftms) {
       inclineRange = (_ftmsSupportsInclineTarget && _ftmsInclineRange != null)
           ? _ftmsInclineRange!
           : InclineRange.unsupported;
@@ -946,23 +791,8 @@ class TreadmillBleController extends ChangeNotifier {
       completedPlan: completedPlan,
       elevationGainMeters: _sessionElevationGainMeters,
       maxInclinePercent: _sessionMaxInclinePercent,
-      avgHeartRateBpm: _sessionHrSamples > 0
-          ? (_sessionHrSum / _sessionHrSamples).round()
-          : null,
-      maxHeartRateBpm: _sessionMaxHrBpm > 0 ? _sessionMaxHrBpm : null,
     );
     _sessionRecorded = true;
-    if (isDemoMode) {
-      _demoHistory.insert(0, record);
-      if (_demoHistory.length > _maxHistoryEntries) {
-        _demoHistory.removeRange(_maxHistoryEntries, _demoHistory.length);
-      }
-      _log(
-        'INFO',
-        'Demo: saved walk (${WorkoutRunner.formatDuration(duration)})',
-      );
-      return;
-    }
     workoutHistory.insert(0, record);
     if (workoutHistory.length > _maxHistoryEntries) {
       workoutHistory.removeRange(_maxHistoryEntries, workoutHistory.length);
@@ -980,11 +810,6 @@ class TreadmillBleController extends ChangeNotifier {
   }
 
   void deleteHistoryEntry(String id) {
-    if (isDemoMode) {
-      _demoHistory.removeWhere((r) => r.id == id);
-      _notify();
-      return;
-    }
     workoutHistory.removeWhere((r) => r.id == id);
     unawaited(
       _prefs?.setString(
@@ -996,25 +821,19 @@ class TreadmillBleController extends ChangeNotifier {
   }
 
   void clearHistory() {
-    if (isDemoMode) {
-      _demoHistory.clear();
-      _log('INFO', 'Demo: cleared preview history');
-      _notify();
-      return;
-    }
     workoutHistory.clear();
     unawaited(_prefs?.remove(_prefWorkoutHistory));
     _log('INFO', 'Cleared workout history');
     _notify();
   }
 
-  String exportHistoryCsv() => WorkoutSessionRecord.toCsv(visibleHistory);
+  String exportHistoryCsv() => WorkoutSessionRecord.toCsv(workoutHistory);
 
   String formatHistory(
     WorkoutExportFormat format, {
     List<WorkoutSessionRecord>? records,
   }) =>
-      WorkoutExport.formatRecords(records ?? visibleHistory, format);
+      WorkoutExport.formatRecords(records ?? workoutHistory, format);
 
   Future<void> copyHistoryToClipboard(
     WorkoutExportFormat format, {
@@ -1037,208 +856,72 @@ class TreadmillBleController extends ChangeNotifier {
       return (added: 0, skipped: 0, valid: false);
     }
     final result = WorkoutExport.mergeRecords(
-      existing: isDemoMode ? _demoHistory : workoutHistory,
+      existing: workoutHistory,
       incoming: parsed,
       maxEntries: _maxHistoryEntries,
     );
-    if (isDemoMode) {
-      _demoHistory = result.merged;
-      _log(
-        'INFO',
-        'Demo: imported ${result.added} walk(s) (${result.skipped} duplicate(s) skipped)',
-      );
-    } else {
-      workoutHistory = result.merged;
-      unawaited(
-        _prefs?.setString(
-          _prefWorkoutHistory,
-          WorkoutSessionRecord.encodeList(workoutHistory),
-        ),
-      );
-      _log(
-        'INFO',
-        'Imported ${result.added} walk(s) (${result.skipped} duplicate(s) skipped)',
-      );
-    }
+    workoutHistory = result.merged;
+    unawaited(
+      _prefs?.setString(
+        _prefWorkoutHistory,
+        WorkoutSessionRecord.encodeList(workoutHistory),
+      ),
+    );
+    _log(
+      'INFO',
+      'Imported ${result.added} walk(s) (${result.skipped} duplicate(s) skipped)',
+    );
     _notify();
     return (added: result.added, skipped: result.skipped, valid: true);
   }
 
-  // MARK: - Demo / Preview Mode
-
-  void setDemoSimulateHeartRate(bool enabled) {
-    demoSimulateHeartRate = enabled;
-    if (isDemoMode) {
-      if (enabled) {
-        final bpm = (92 + (targetSpeedKmh * 8.0) + (targetInclinePercent * 2.0))
-            .round()
-            .clamp(65, 185);
-        liveHeartRateBpm = bpm;
-        telemetry = telemetry.copyWith(heartRateBpm: bpm);
-      } else if (!isHrConnected) {
-        liveHeartRateBpm = null;
-        telemetry = telemetry.copyWith(clearHeartRate: true);
-      }
-      _notify();
-    }
-  }
-
-  void setDemoSimulateIncline(bool enabled) {
-    demoSimulateIncline = enabled;
-    if (isDemoMode) {
-      _syncActiveInclineRange();
-      if (!inclineRange.isSupported) {
-        telemetry = telemetry.copyWith(inclinePercent: 0);
-      }
-      _log(
-        'INFO',
-        enabled
-            ? 'Demo: simulated incline enabled (0–12%)'
-            : 'Demo: simulated incline disabled (flat pad)',
-      );
-    }
-    _notify();
-  }
-
-  Future<void> enterDemoMode({
-    bool startRunning = false,
+  /// Seeds controller state for widget tests and screenshot generation only.
+  @visibleForTesting
+  void seedPreviewState({
+    String deviceName = 'FS-C3FD07',
+    TreadmillProtocol protocol = TreadmillProtocol.fitShow,
+    List<TreadmillProtocol>? protocols,
+    TreadmillTelemetry? previewTelemetry,
+    double? targetSpeed,
+    SpeedRange? previewSpeedRange,
+    InclineRange? previewInclineRange,
+    double? targetIncline,
     WorkoutPlan? activePlan,
-    int initialElapsedSeconds = 0,
-    double? initialSpeedKmh,
-    bool? simulateIncline,
-    bool tickTimer = true,
-  }) async {
-    if (isConnected && !isDemoMode) {
-      await disconnect();
-    }
+    int fastForwardSeconds = 0,
+    List<WorkoutSessionRecord>? previewHistory,
+    bool connected = true,
+  }) {
     _cancelTimers();
-    _userDisconnected = false;
-    isDemoMode = true;
-    isConnected = true;
+    isConnected = connected;
     isConnecting = false;
     isReconnecting = false;
-    lastError = null;
-    if (simulateIncline != null) {
-      demoSimulateIncline = simulateIncline;
-    }
-    connectedDeviceName = 'Demo Walking Pad';
-    availableProtocols = [TreadmillProtocol.fitShow, TreadmillProtocol.ftms];
-    activeProtocol = TreadmillProtocol.fitShow;
-    speedRange = const SpeedRange(minKmh: 1.0, maxKmh: 6.0, incrementKmh: 0.1);
-    targetSpeedKmh = speedRange.clamp(initialSpeedKmh ?? 3.2);
-    _syncActiveInclineRange();
-    targetInclinePercent = 0.0;
+    connectedDeviceName = connected ? deviceName : null;
+    availableProtocols =
+        protocols ?? [protocol, if (protocol != TreadmillProtocol.ftms) TreadmillProtocol.ftms];
+    activeProtocol = protocol;
+    speedRange = previewSpeedRange ??
+        const SpeedRange(minKmh: 1.0, maxKmh: 6.0, incrementKmh: 0.1);
+    inclineRange = previewInclineRange ?? InclineRange.unsupported;
+    targetSpeedKmh = speedRange.clamp(targetSpeed ?? 3.2);
+    targetInclinePercent = inclineRange.isSupported
+        ? inclineRange.snap(targetIncline ?? 0.0)
+        : 0.0;
     _session.reset();
     _resetSessionRecordTracking();
 
-    final now = DateTime.now();
-    _demoHistory = [
-      WorkoutSessionRecord(
-        id: 'demo_1',
-        startedAt: now.subtract(const Duration(hours: 3)),
-        endedAt: now.subtract(const Duration(hours: 2, minutes: 30)),
-        durationSeconds: 1800,
-        distanceMeters: 2150,
-        calories: 118,
-        avgSpeedKmh: 4.3,
-        maxSpeedKmh: 5.0,
-        workoutName: '30 min Pyramid Walk',
-        completedPlan: true,
-      ),
-      WorkoutSessionRecord(
-        id: 'demo_2',
-        startedAt: now.subtract(const Duration(days: 1, hours: 2)),
-        endedAt: now.subtract(const Duration(days: 1, hours: 1, minutes: 40)),
-        durationSeconds: 1200,
-        distanceMeters: 1240,
-        calories: 68,
-        avgSpeedKmh: 3.7,
-        maxSpeedKmh: 4.5,
-        workoutName: '20 min Interval Walk',
-        completedPlan: true,
-      ),
-      WorkoutSessionRecord(
-        id: 'demo_3',
-        startedAt: now.subtract(const Duration(days: 2, hours: 5)),
-        endedAt: now.subtract(const Duration(days: 2, hours: 4, minutes: 20)),
-        durationSeconds: 2400,
-        distanceMeters: 2400,
-        calories: 132,
-        avgSpeedKmh: 3.6,
-        maxSpeedKmh: 4.0,
-        workoutName: 'Free Walk',
-      ),
-      WorkoutSessionRecord(
-        id: 'demo_4',
-        startedAt: now.subtract(const Duration(days: 3, hours: 4)),
-        endedAt: now.subtract(const Duration(days: 3, hours: 3, minutes: 30)),
-        durationSeconds: 1800,
-        distanceMeters: 1650,
-        calories: 91,
-        avgSpeedKmh: 3.3,
-        maxSpeedKmh: 3.5,
-        workoutName: '30 min Steady Walk',
-        completedPlan: true,
-      ),
-      WorkoutSessionRecord(
-        id: 'demo_5',
-        startedAt: now.subtract(const Duration(days: 5, hours: 6)),
-        endedAt: now.subtract(const Duration(days: 5, hours: 5, minutes: 45)),
-        durationSeconds: 900,
-        distanceMeters: 780,
-        calories: 43,
-        avgSpeedKmh: 3.1,
-        maxSpeedKmh: 3.6,
-        workoutName: '15 min Timer',
-        completedPlan: true,
-      ),
-      WorkoutSessionRecord(
-        id: 'demo_6',
-        startedAt: now.subtract(const Duration(days: 6, hours: 3)),
-        endedAt: now.subtract(const Duration(days: 6, hours: 2, minutes: 25)),
-        durationSeconds: 2100,
-        distanceMeters: 1960,
-        calories: 108,
-        avgSpeedKmh: 3.4,
-        maxSpeedKmh: 4.2,
-        workoutName: 'Free Walk',
-      ),
-    ];
-
-    readableCharacteristics = {
-      '180A/2A29': '"Demo Fitness" (44 65 6D 6F)',
-      '180A/2A24': '"WalkingPad Pro"',
-      '1826/2ACC': 'machine=0x00001604 target=0x00000001 [SpeedTarget]',
-    };
-    discoveredGatt = const [
-      GattServiceInfo(
-        uuid: 'FFF0',
-        characteristics: [
-          GattCharacteristicInfo(uuid: 'FFF1', properties: ['notify']),
-          GattCharacteristicInfo(uuid: 'FFF2', properties: ['writeNoResp']),
-          GattCharacteristicInfo(uuid: 'FFF3', properties: ['read']),
-        ],
-      ),
-      GattServiceInfo(
-        uuid: '1826',
-        characteristics: [
-          GattCharacteristicInfo(uuid: '2ACD', properties: ['notify']),
-          GattCharacteristicInfo(uuid: '2AD4', properties: ['read']),
-          GattCharacteristicInfo(uuid: '2AD9', properties: ['write', 'indicate']),
-        ],
-      ),
-    ];
-
     if (activePlan != null) {
       workoutRunner.load(activePlan);
-      if (initialElapsedSeconds > 0) {
-        workoutRunner.fastForward(initialElapsedSeconds);
+      if (fastForwardSeconds > 0) {
+        workoutRunner.fastForward(fastForwardSeconds);
       }
-      if (!activePlan.isSingleTimer && workoutRunner.currentSegment != null && initialSpeedKmh == null) {
+      if (!activePlan.isSingleTimer &&
+          workoutRunner.currentSegment != null &&
+          targetSpeed == null) {
         targetSpeedKmh = speedRange.clamp(workoutRunner.currentSegment!.speedKmh);
       }
       if (inclineRange.isSupported &&
-          workoutRunner.currentSegment?.inclinePercent != null) {
+          workoutRunner.currentSegment?.inclinePercent != null &&
+          targetIncline == null) {
         targetInclinePercent =
             inclineRange.snap(workoutRunner.currentSegment!.inclinePercent!);
       }
@@ -1246,123 +929,27 @@ class TreadmillBleController extends ChangeNotifier {
       workoutRunner.clear();
     }
 
-    if (startRunning) {
-      final elapsed = initialElapsedSeconds > 0 ? initialElapsedSeconds : 0;
-      final distMeters = (targetSpeedKmh / 3.6) * elapsed;
-      final kcal = (distMeters * 0.055).round();
-      final activeIncline =
-          inclineRange.isSupported ? targetInclinePercent : 0.0;
-      _sessionStartedAt = now.subtract(Duration(seconds: elapsed));
-      _sessionMaxSpeedKmh = targetSpeedKmh;
-      _sessionSpeedSum = targetSpeedKmh;
-      _sessionSpeedSamples = 1;
-      _sessionMaxInclinePercent = activeIncline;
-      _sessionElevationGainMeters =
-          activeIncline > 0 ? distMeters * (activeIncline / 100.0) : 0.0;
-      _lastElevationDistanceMeters = distMeters;
-      _sessionWorkoutName = workoutRunner.activePlan?.name ?? 'Free Walk';
-      telemetry = _session.applyTelemetry(
-        TreadmillTelemetry(
-          runState: TreadmillRunState.running,
-          speedKmh: targetSpeedKmh,
-          inclinePercent: activeIncline,
-          elapsedSeconds: elapsed,
-          distanceMeters: distMeters,
-          calories: kcal,
-        ),
-        now: now,
-      );
-      if (tickTimer) {
-        _startDemoTimer();
-      }
+    if (previewTelemetry != null) {
+      telemetry = _session.applyTelemetry(previewTelemetry);
     } else {
       telemetry = const TreadmillTelemetry();
     }
 
-    _log('INFO', 'Entered Demo Mode (no hardware required)');
+    if (previewHistory != null) {
+      workoutHistory = List<WorkoutSessionRecord>.from(previewHistory);
+    }
+
+    lastError = null;
     _notify();
   }
 
-  void exitDemoMode() {
-    if (!isDemoMode) return;
-    _demoTimer?.cancel();
-    _demoTimer = null;
-    isDemoMode = false;
-    _demoHistory = [];
-    _log('INFO', 'Exited Demo Mode');
-    _resetConnectionState();
-  }
-
-  void _startDemoTimer() {
-    _demoTimer?.cancel();
-    _demoTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_disposed || !isDemoMode || telemetry.runState != TreadmillRunState.running) {
-        return;
-      }
-      final nextSpeed = targetSpeedKmh;
-      final nextIncline = inclineRange.isSupported ? targetInclinePercent : 0.0;
-      final stepDist = nextSpeed / 3.6;
-      final nextElapsed = telemetry.elapsedSeconds + 1;
-      final nextDist = telemetry.distanceMeters + stepDist;
-      final nextKcal = (nextDist * 0.055).round();
-      _sessionSpeedSum += nextSpeed;
-      _sessionSpeedSamples++;
-      if (nextSpeed > _sessionMaxSpeedKmh) {
-        _sessionMaxSpeedKmh = nextSpeed;
-      }
-      if (nextIncline > 0) {
-        _sessionElevationGainMeters += stepDist * (nextIncline / 100.0);
-        if (nextIncline > _sessionMaxInclinePercent) {
-          _sessionMaxInclinePercent = nextIncline;
-        }
-      }
-      int? nextHr = liveHeartRateBpm;
-      if (demoSimulateHeartRate) {
-        final base = 92 + (nextSpeed * 8.0) + (nextIncline * 2.0);
-        final wobble = (nextElapsed % 5) - 2;
-        nextHr = (base + wobble).round().clamp(65, 185);
-        liveHeartRateBpm = nextHr;
-        _sessionHrSum += nextHr;
-        _sessionHrSamples++;
-        if (nextHr > _sessionMaxHrBpm) _sessionMaxHrBpm = nextHr;
-      }
-      telemetry = _session.applyTelemetry(
-        TreadmillTelemetry(
-          runState: TreadmillRunState.running,
-          speedKmh: nextSpeed,
-          inclinePercent: nextIncline,
-          elapsedSeconds: nextElapsed,
-          distanceMeters: nextDist,
-          calories: nextKcal,
-          heartRateBpm: nextHr,
-        ),
-      );
-      if (workoutRunner.hasActivePlan) {
-        final res = workoutRunner.tick(isBeltRunning: true);
-        if (res.event == WorkoutTickEvent.segmentChanged && res.newSegment != null) {
-          targetSpeedKmh = speedRange.clamp(res.newSegment!.speedKmh);
-          if (inclineRange.isSupported && res.newSegment!.inclinePercent != null) {
-            targetInclinePercent =
-                inclineRange.snap(res.newSegment!.inclinePercent!);
-          }
-          HapticFeedback.mediumImpact();
-          final incText = (inclineRange.isSupported && res.newSegment!.inclinePercent != null)
-              ? ', ${targetInclinePercent.toStringAsFixed(1)}%'
-              : '';
-          _log(
-            'INFO',
-            'Demo interval → ${res.newSegment!.label} (${targetSpeedKmh.toStringAsFixed(1)} km/h$incText)',
-          );
-        } else if (res.event == WorkoutTickEvent.completed) {
-          HapticFeedback.heavyImpact();
-          _log('INFO', 'Demo workout completed');
-          unawaited(stop(preserveWorkoutCompletion: true));
-          return;
-        }
-      }
-      _notify();
-    });
-  }
+  @visibleForTesting
+  void handleCharacteristicValueForTest(
+    String service,
+    String charUuid,
+    List<int> data,
+  ) =>
+      _handleValue(service, charUuid, data);
 
   Future<void> forgetSavedDevice() async {
     savedDeviceId = null;
@@ -1555,10 +1142,6 @@ class TreadmillBleController extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
-    if (isDemoMode) {
-      exitDemoMode();
-      return;
-    }
     _recordCurrentSessionIfEligible(completedPlan: false);
     _userDisconnected = true;
     _cancelTimers();
@@ -1731,8 +1314,6 @@ class TreadmillBleController extends ChangeNotifier {
     _reconnectTimer = null;
     _idleReleaseTimer?.cancel();
     _idleReleaseTimer = null;
-    _demoTimer?.cancel();
-    _demoTimer = null;
   }
 
   Future<void> _cancelNotifySubs() async {
@@ -1756,6 +1337,7 @@ class TreadmillBleController extends ChangeNotifier {
     _pausedResumeSpeedKmh = null;
     _fitShowPendingTargetSpeedKmh = null;
     activeProtocol = proto;
+    lastError = null;
     _syncActiveInclineRange();
     _log('INFO', 'Switched active protocol to ${proto.displayName}');
     _notify();
@@ -1990,36 +1572,6 @@ class TreadmillBleController extends ChangeNotifier {
     if (!isConnected) return;
     lastError = null;
 
-    if (isDemoMode) {
-      if (_session.isSoftPaused) {
-        _session.beginResume();
-        if (_pausedResumeSpeedKmh != null) {
-          targetSpeedKmh = speedRange.clamp(_pausedResumeSpeedKmh!);
-          _pausedResumeSpeedKmh = null;
-        }
-      } else if (workoutRunner.hasActivePlan &&
-          workoutRunner.currentSegment != null &&
-          !workoutRunner.activePlan!.isSingleTimer) {
-        final seg = workoutRunner.currentSegment!;
-        targetSpeedKmh = speedRange.clamp(seg.speedKmh);
-        if (inclineRange.isSupported && seg.inclinePercent != null) {
-          targetInclinePercent = inclineRange.snap(seg.inclinePercent!);
-        }
-      }
-      _sessionStartedAt ??= DateTime.now();
-      _sessionWorkoutName ??= workoutRunner.activePlan?.name ?? 'Free Walk';
-      _sessionRecorded = false;
-      telemetry = telemetry.copyWith(
-        runState: TreadmillRunState.running,
-        speedKmh: targetSpeedKmh,
-        inclinePercent: inclineRange.isSupported ? targetInclinePercent : 0.0,
-      );
-      _log('INFO', 'Demo: started at ${targetSpeedKmh.toStringAsFixed(1)} km/h');
-      _startDemoTimer();
-      _notify();
-      return;
-    }
-
     switch (activeProtocol) {
       case TreadmillProtocol.fitShow:
         _fitShowPauseFallbackTimer?.cancel();
@@ -2249,21 +1801,6 @@ class TreadmillBleController extends ChangeNotifier {
 
   Future<void> pause() async {
     if (!isConnected) return;
-    if (isDemoMode) {
-      _demoTimer?.cancel();
-      _demoTimer = null;
-      _pausedResumeSpeedKmh = telemetry.speedKmh >= speedRange.minKmh
-          ? telemetry.speedKmh
-          : targetSpeedKmh;
-      _session.beginSoftPause();
-      telemetry = telemetry.copyWith(
-        runState: TreadmillRunState.paused,
-        speedKmh: 0,
-      );
-      _log('INFO', 'Demo: paused');
-      _notify();
-      return;
-    }
     _fitShowStartFallbackTimer?.cancel();
     _fitShowPauseFallbackTimer?.cancel();
     _fitShowPauseFallbackTimer = null;
@@ -2412,22 +1949,6 @@ class TreadmillBleController extends ChangeNotifier {
 
   Future<void> stop({bool preserveWorkoutCompletion = false}) async {
     if (!isConnected) return;
-    if (isDemoMode) {
-      _demoTimer?.cancel();
-      _demoTimer = null;
-      _recordCurrentSessionIfEligible(completedPlan: preserveWorkoutCompletion);
-      _session.reset();
-      _resetSessionRecordTracking();
-      if (!preserveWorkoutCompletion) {
-        workoutRunner.clear();
-      }
-      _pausedResumeSpeedKmh = null;
-      targetInclinePercent = 0.0;
-      telemetry = const TreadmillTelemetry(runState: TreadmillRunState.idle);
-      _log('INFO', 'Demo: stopped');
-      _notify();
-      return;
-    }
     _recordCurrentSessionIfEligible(completedPlan: preserveWorkoutCompletion);
     _pendingFtmsStart = false;
     _ftmsStartFallbackTimer?.cancel();
@@ -2497,13 +2018,6 @@ class TreadmillBleController extends ChangeNotifier {
   Future<void> setSpeed(double kmh, {bool sendToDevice = true}) async {
     final clamped = speedRange.clamp(kmh);
     targetSpeedKmh = (clamped * 10.0).round() / 10.0;
-    if (isDemoMode) {
-      if (sendToDevice && telemetry.runState == TreadmillRunState.running) {
-        telemetry = telemetry.copyWith(speedKmh: targetSpeedKmh);
-      }
-      _notify();
-      return;
-    }
     if (telemetry.runState == TreadmillRunState.starting &&
         activeProtocol == TreadmillProtocol.fitShow) {
       _fitShowPendingTargetSpeedKmh = targetSpeedKmh;
@@ -2590,13 +2104,6 @@ class TreadmillBleController extends ChangeNotifier {
   Future<void> setIncline(double percent, {bool sendToDevice = true}) async {
     if (!inclineRange.isSupported) return;
     targetInclinePercent = inclineRange.snap(percent);
-    if (isDemoMode) {
-      if (sendToDevice && telemetry.runState == TreadmillRunState.running) {
-        telemetry = telemetry.copyWith(inclinePercent: targetInclinePercent);
-      }
-      _notify();
-      return;
-    }
     _notify();
     if (!sendToDevice ||
         !isConnected ||
@@ -2840,6 +2347,34 @@ class TreadmillBleController extends ChangeNotifier {
               );
             }
           }());
+        } else if ((resp.requestOpCode == FtmsProtocol.opRequestControl ||
+                resp.requestOpCode == FtmsProtocol.opStartOrResume) &&
+            resp.resultCode == FtmsProtocol.resultControlNotPermitted) {
+          final fallback = availableProtocols.contains(TreadmillProtocol.fitShow)
+              ? TreadmillProtocol.fitShow
+              : availableProtocols
+                  .where((p) => p != TreadmillProtocol.ftms)
+                  .firstOrNull;
+          if (fallback != null) {
+            _log(
+              'INFO',
+              'FTMS control locked (Control Not Permitted); switching to ${fallback.displayName}',
+            );
+            lastError = null;
+            _pendingFtmsStart = false;
+            final profile = activeDeviceProfile;
+            if (profile != null &&
+                profile.preferredProtocol == TreadmillProtocol.ftms) {
+              updateActiveDeviceProfile(
+                profile.copyWith(clearPreferredProtocol: true),
+              );
+            }
+            _notify();
+            unawaited(selectProtocol(fallback));
+            return;
+          }
+          lastError =
+              'Treadmill denied Bluetooth control (Control Not Permitted). Make sure no other app is connected, or power-cycle the treadmill.';
         } else if (resp.resultCode != FtmsProtocol.resultSuccess) {
           lastError =
               'Treadmill rejected op 0x${resp.requestOpCode.toRadixString(16).padLeft(2, '0').toUpperCase()}: $desc';

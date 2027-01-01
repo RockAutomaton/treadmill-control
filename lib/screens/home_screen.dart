@@ -6,7 +6,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/treadmill_types.dart';
 import '../models/workout_plan.dart';
-import '../protocols/heart_rate_protocol.dart';
 import '../protocols/kingsmith_protocol.dart';
 import '../services/treadmill_ble_controller.dart';
 import '../theme/app_theme.dart';
@@ -262,11 +261,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     centerTitle: false,
                     actions: [
-                      if (ble.isDemoMode)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: _demoBadge(context),
-                        ),
                       IconButton(
                         icon: const Icon(Icons.settings_outlined),
                         tooltip: 'Settings',
@@ -448,27 +442,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _demoBadge(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: cs.primary.withValues(alpha: 0.16),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: cs.primary.withValues(alpha: 0.45)),
-      ),
-      child: Text(
-        'DEMO',
-        style: TextStyle(
-          fontSize: 10.5,
-          fontWeight: FontWeight.w800,
-          letterSpacing: 0.7,
-          color: cs.primary,
-        ),
-      ),
-    );
-  }
-
   Widget _buildConnectionBar(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final brightness = Theme.of(context).brightness;
@@ -526,15 +499,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 onPressed: ble.disconnect,
                 child: const Text('Cancel'),
               ),
-            ] else if (ble.isDemoMode)
-              OutlinedButton(
-                onPressed: ble.exitDemoMode,
-                style: OutlinedButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                ),
-                child: const Text('Exit Demo'),
-              )
-            else if (ble.isConnected)
+            ] else if (ble.isConnected)
               OutlinedButton(
                 onPressed: () => _confirmDisconnect(context),
                 style: OutlinedButton.styleFrom(
@@ -957,26 +922,12 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ],
                     const SizedBox(height: 18),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      alignment: WrapAlignment.center,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: ble.adapterState == BluetoothAdapterState.on
-                              ? ble.startScan
-                              : null,
-                          icon: const Icon(Icons.bluetooth_searching_rounded, size: 18),
-                          label: const Text('Scan for Treadmill'),
-                        ),
-                        FilledButton.tonalIcon(
-                          onPressed: () => ble.enterDemoMode(
-                            startRunning: false,
-                          ),
-                          icon: const Icon(Icons.play_circle_outline_rounded, size: 18),
-                          label: const Text('Try Demo Mode'),
-                        ),
-                      ],
+                    FilledButton.icon(
+                      onPressed: ble.adapterState == BluetoothAdapterState.on
+                          ? ble.startScan
+                          : null,
+                      icon: const Icon(Icons.bluetooth_searching_rounded, size: 18),
+                      label: const Text('Scan for Treadmill'),
                     ),
                     if (!ble.showAllDevices && ble.discoveredDevices.isNotEmpty) ...[
                       const SizedBox(height: 10),
@@ -1434,63 +1385,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
-        if (ble.liveHeartRateBpm != null || ble.isHrConnected) ...[
-          const SizedBox(height: 10),
-          _buildHeartRateCard(context),
-        ],
       ],
-    );
-  }
-
-  Widget _buildHeartRateCard(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final bpm = ble.liveHeartRateBpm;
-    final zone = bpm != null ? HeartRateProtocol.zoneLabel(bpm) : 'Connecting';
-    final heartColor = AppSemanticColors.stopRed(Theme.of(context).brightness);
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-        child: Row(
-          children: [
-            Icon(Icons.favorite_rounded, size: 18, color: heartColor),
-            const SizedBox(width: 8),
-            Text(
-              'HEART RATE',
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: cs.onSurfaceVariant,
-                    letterSpacing: 0.7,
-                    fontWeight: FontWeight.w700,
-                  ),
-            ),
-            const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-              decoration: BoxDecoration(
-                color: heartColor.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(
-                zone,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w700,
-                  color: heartColor,
-                ),
-              ),
-            ),
-            const Spacer(),
-            Text(
-              bpm != null ? '$bpm bpm' : '-- bpm',
-              style: const TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-                fontFeatures: [FontFeature.tabularFigures()],
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 

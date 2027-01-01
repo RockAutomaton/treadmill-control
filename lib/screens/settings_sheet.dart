@@ -156,45 +156,6 @@ class SettingsScreen extends StatelessWidget {
                               value: controller.releaseWhenIdle,
                               onChanged: controller.setReleaseWhenIdle,
                             ),
-                            const Divider(height: 1),
-                            SwitchListTile(
-                              title: const Text('Demo Mode'),
-                              subtitle: const Text(
-                                'Try the app with simulated telemetry without a treadmill connected',
-                              ),
-                              value: controller.isDemoMode,
-                              onChanged: (enabled) {
-                                if (enabled) {
-                                  controller.enterDemoMode(startRunning: false);
-                                } else {
-                                  controller.exitDemoMode();
-                                }
-                              },
-                            ),
-                            if (controller.isDemoMode) ...[
-                              const Divider(height: 1),
-                              SwitchListTile(
-                                title: const Text(
-                                  'Simulate incline treadmill (0–12%)',
-                                ),
-                                subtitle: const Text(
-                                  'Preview incline controls, hill intervals, and elevation gain',
-                                ),
-                                value: controller.demoSimulateIncline,
-                                onChanged: controller.setDemoSimulateIncline,
-                              ),
-                              const Divider(height: 1),
-                              SwitchListTile(
-                                title: const Text(
-                                  'Simulate heart rate monitor',
-                                ),
-                                subtitle: const Text(
-                                  'Preview live BPM, heart rate zones, and TCX heart rate export',
-                                ),
-                                value: controller.demoSimulateHeartRate,
-                                onChanged: controller.setDemoSimulateHeartRate,
-                              ),
-                            ],
                             if (controller.savedDeviceId != null) ...[
                               const Divider(height: 1),
                               ListTile(
@@ -206,89 +167,6 @@ class SettingsScreen extends StatelessWidget {
                               ),
                             ],
                           ],
-                        ),
-                      ),
-                      const SizedBox(height: 20),
-                      _sectionHeader(context, 'Heart Rate Monitor (0x180D)'),
-                      const SizedBox(height: 8),
-                      Card(
-                        child: Padding(
-                          padding: const EdgeInsets.all(14),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              if (controller.isHrConnected)
-                                Row(
-                                  children: [
-                                    Icon(
-                                      Icons.favorite_rounded,
-                                      color: AppSemanticColors.stopRed(
-                                        Theme.of(context).brightness,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Text(
-                                        '${controller.connectedHrName ?? 'HR Strap'} • ${controller.liveHeartRateBpm ?? '--'} bpm',
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                    ),
-                                    OutlinedButton(
-                                      onPressed: controller.disconnectHr,
-                                      child: const Text('Disconnect'),
-                                    ),
-                                  ],
-                                )
-                              else ...[
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        'Pair a Bluetooth chest strap or watch to log live BPM & heart rate zones.',
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodySmall
-                                            ?.copyWith(color: cs.onSurfaceVariant),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    FilledButton.tonalIcon(
-                                      onPressed: controller.isScanningHr
-                                          ? controller.stopHrScan
-                                          : controller.startHrScan,
-                                      icon: Icon(
-                                        controller.isScanningHr
-                                            ? Icons.stop_rounded
-                                            : Icons.favorite_border_rounded,
-                                        size: 16,
-                                      ),
-                                      label: Text(
-                                        controller.isScanningHr ? 'Stop' : 'Scan HR',
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                if (controller.discoveredHrDevices.isNotEmpty) ...[
-                                  const SizedBox(height: 10),
-                                  ...controller.discoveredHrDevices.map(
-                                    (dev) => ListTile(
-                                      contentPadding: EdgeInsets.zero,
-                                      dense: true,
-                                      leading: const Icon(Icons.favorite_outline_rounded),
-                                      title: Text(dev.name),
-                                      subtitle: Text('${dev.rssi} dBm'),
-                                      trailing: FilledButton.tonal(
-                                        onPressed: () => controller.connectHr(dev),
-                                        child: const Text('Connect'),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ],
-                          ),
                         ),
                       ),
                       if (controller.isConnected &&
@@ -329,7 +207,6 @@ class SettingsScreen extends StatelessWidget {
                         ),
                       ],
                       if (controller.isConnected &&
-                          !controller.isDemoMode &&
                           controller.savedDeviceId != null) ...[
                         const SizedBox(height: 20),
                         _sectionHeader(context, 'Device Profile & Quirks'),

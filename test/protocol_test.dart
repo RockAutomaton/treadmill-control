@@ -10,7 +10,6 @@ import 'package:treadmill_control/models/workout_session_tracker.dart';
 import 'package:treadmill_control/protocols/domyos_protocol.dart';
 import 'package:treadmill_control/protocols/fitshow_protocol.dart';
 import 'package:treadmill_control/protocols/ftms_protocol.dart';
-import 'package:treadmill_control/protocols/heart_rate_protocol.dart';
 import 'package:treadmill_control/protocols/kingsmith_protocol.dart';
 import 'package:treadmill_control/protocols/protocol_registry.dart';
 import 'package:treadmill_control/protocols/serial_ffe0_protocol.dart';
@@ -425,85 +424,93 @@ void main() {
     });
   });
 
-  group('DemoMode', () {
-    test('isolates demo history and preserves speed safety invariants', () async {
+  group('Controller & Protocol Fallback', () {
+    test('preserves speed and incline safety invariants from idle', () async {
       final ble = TreadmillBleController(enableBle: false);
       addTearDown(ble.dispose);
 
-      expect(ble.isDemoMode, isFalse);
-      expect(ble.workoutHistory, isEmpty);
-
-      await ble.enterDemoMode(startRunning: false, tickTimer: false);
-      expect(ble.isDemoMode, isTrue);
-      expect(ble.isConnected, isTrue);
-      expect(ble.visibleHistory, isNotEmpty);
-      expect(ble.workoutHistory, isEmpty); // real history untouched
-
-      // Safety invariant: setting speed from idle must NOT start the belt
-      await ble.setSpeed(4.0);
-      expect(ble.targetSpeedKmh, closeTo(4.0, 0.001));
-      expect(ble.telemetry.runState, TreadmillRunState.idle);
-      expect(ble.telemetry.speedKmh, 0);
-
-      // Start -> Pause -> Stop lifecycle
-      await ble.start();
-      expect(ble.telemetry.runState, TreadmillRunState.running);
-      expect(ble.telemetry.speedKmh, closeTo(4.0, 0.001));
-
-      await ble.pause();
-      expect(ble.telemetry.runState, TreadmillRunState.paused);
-      expect(ble.telemetry.speedKmh, 0);
-
-      await ble.stop();
-      expect(ble.telemetry.runState, TreadmillRunState.idle);
-
-      final csv = ble.exportHistoryCsv();
-      expect(csv, contains('started_at,ended_at,workout_name'));
-
-      ble.exitDemoMode();
-      expect(ble.isDemoMode, isFalse);
-      expect(ble.isConnected, isFalse);
-      expect(ble.visibleHistory, isEmpty);
-      expect(ble.workoutHistory, isEmpty);
-    });
-
-    test('simulates incline treadmill safely and hides controls when disabled', () async {
-      final ble = TreadmillBleController(enableBle: false);
-      addTearDown(ble.dispose);
-
-      await ble.enterDemoMode(
-        startRunning: false,
-        simulateIncline: true,
-        tickTimer: false,
+      ble.seedPreviewState(
+        previewInclineRange: const InclineRange(
+          minPercent: 0,
+          maxPercent: 12,
+          incrementPercent: 0.5,
+        ),
       );
+      expect(ble.isConnected, isTrue);
       expect(ble.inclineRange.isSupported, isTrue);
-      expect(ble.inclineRange.minPercent, 0);
-      expect(ble.inclineRange.maxPercent, 12);
 
-      // Safety invariant: setting incline from idle must NOT start belt
+      // Safety invariant: setting speed or incline from idle must NOT start the belt
+      await ble.setSpeed(4.0);
       await ble.setIncline(6.2);
+      expect(ble.targetSpeedKmh, closeTo(4.0, 0.001));
       expect(ble.targetInclinePercent, closeTo(6.0, 0.001)); // snapped to 0.5
       expect(ble.telemetry.runState, TreadmillRunState.idle);
+      expect(ble.telemetry.speedKmh, 0);
       expect(ble.telemetry.inclinePercent, 0);
 
-      // Start applies target incline; setSpeed preserves it
-      await ble.start();
-      expect(ble.telemetry.runState, TreadmillRunState.running);
-      expect(ble.telemetry.inclinePercent, closeTo(6.0, 0.001));
-
-      await ble.setSpeed(3.5);
-      expect(ble.telemetry.speedKmh, closeTo(3.5, 0.001));
-      expect(ble.telemetry.inclinePercent, closeTo(6.0, 0.001));
-
-      await ble.adjustIncline(1.5);
-      expect(ble.targetInclinePercent, closeTo(7.5, 0.001));
-      expect(ble.telemetry.inclinePercent, closeTo(7.5, 0.001));
-
-      // Disabling simulated incline hides it cleanly
-      ble.setDemoSimulateIncline(false);
+      // Unsupported incline ignores incline adjustments
+      ble.seedPreviewState(previewInclineRange: InclineRange.unsupported);
       expect(ble.inclineRange.isSupported, isFalse);
+      await ble.setIncline(5.0);
       expect(ble.targetInclinePercent, 0);
-      expect(ble.telemetry.inclinePercent, 0);
+    });
+
+    test('FTMS 0x05 Control Not Permitted auto-falls back to FitShow', () async {
+      final ble = TreadmillBleController(enableBle: false);
+      addTearDown(ble.dispose);
+
+      ble.seedPreviewState(
+        protocol: TreadmillProtocol.ftms,
+        protocols: const [TreadmillProtocol.ftms, TreadmillProtocol.fitShow],
+      );
+      ble.lastError = 'stale error';
+
+      // FTMS response: 0x80 (Response), 0x00 (Request Control), 0x05 (Control Not Permitted)
+      ble.handleCharacteristicValueForTest(
+        FtmsProtocol.serviceUuid,
+        FtmsProtocol.controlPointUuid,
+        const [0x80, 0x00, 0x05],
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(ble.activeProtocol, TreadmillProtocol.fitShow);
+      expect(ble.lastError, isNull);
+    });
+
+    test('FTMS 0x05 on FTMS-only treadmill shows clear error message', () {
+      final ble = TreadmillBleController(enableBle: false);
+      addTearDown(ble.dispose);
+
+      ble.seedPreviewState(
+        protocol: TreadmillProtocol.ftms,
+        protocols: const [TreadmillProtocol.ftms],
+      );
+
+      ble.handleCharacteristicValueForTest(
+        FtmsProtocol.serviceUuid,
+        FtmsProtocol.controlPointUuid,
+        const [0x80, 0x00, 0x05],
+      );
+
+      expect(ble.activeProtocol, TreadmillProtocol.ftms);
+      expect(ble.lastError, isNotNull);
+      expect(ble.lastError, contains('Control Not Permitted'));
+      expect(ble.lastError, contains('power-cycle'));
+    });
+
+    test('selectProtocol clears stale lastError immediately', () async {
+      final ble = TreadmillBleController(enableBle: false);
+      addTearDown(ble.dispose);
+
+      ble.seedPreviewState(
+        protocol: TreadmillProtocol.ftms,
+        protocols: const [TreadmillProtocol.ftms, TreadmillProtocol.fitShow],
+      );
+      ble.lastError = 'previous protocol error';
+
+      await ble.selectProtocol(TreadmillProtocol.fitShow);
+      expect(ble.activeProtocol, TreadmillProtocol.fitShow);
+      expect(ble.lastError, isNull);
     });
   });
 
@@ -728,21 +735,20 @@ void main() {
       expect(merged.skipped, 2);
       expect(merged.merged.map((r) => r.id).toList(), ['exp_2', 'exp_1']);
 
-      // Controller import integration (in-memory demo mode)
+      // Controller import integration
       final ble = TreadmillBleController(enableBle: false);
       addTearDown(ble.dispose);
-      await ble.enterDemoMode(tickTimer: false);
-      final before = ble.visibleHistory.length;
+      final before = ble.workoutHistory.length;
       final bad = ble.importHistoryFromJson('{bad');
       expect(bad.valid, isFalse);
       final ok = ble.importHistoryFromJson(jsonText);
       expect(ok.valid, isTrue);
       expect(ok.added, 2);
-      expect(ble.visibleHistory.length, before + 2);
+      expect(ble.workoutHistory.length, before + 2);
     });
   });
 
-  group('v1.2.0 Protocols, HR, Profiles & Daily Goals', () {
+  group('v1.2.0 Protocols, Profiles & Daily Goals', () {
     test('KingSmith supports auto, standby, and max speed commands', () {
       expect(KingSmithProtocol.autoModeCommand(), [0xF7, 0xA2, 0x02, 0x00, 0xA4, 0xFD]);
       expect(KingSmithProtocol.standbyModeCommand(), [0xF7, 0xA2, 0x02, 0x02, 0xA6, 0xFD]);
@@ -779,7 +785,6 @@ void main() {
       expect(data!.elapsedSeconds, 330);
       expect(data.distanceMeters, closeTo(500, 0.001));
       expect(data.calories, 42);
-      expect(data.heartRateBpm, 128);
       expect(data.speedKmh, closeTo(4.5, 0.001));
       expect(data.inclinePercent, closeTo(6.0, 0.001));
     });
@@ -806,23 +811,6 @@ void main() {
 
       final corrupted = List<int>.from(status)..[status.length - 1] ^= 0xFF;
       expect(DomyosProtocol.decodeStatusFrame(corrupted, const TreadmillTelemetry()), isNull);
-    });
-
-    test('HeartRateProtocol decodes 8-bit, 16-bit, contact, RR intervals & zones', () {
-      final s8 = HeartRateProtocol.decodeMeasurement([0x06, 124]);
-      expect(s8!.bpm, 124);
-      expect(s8.sensorContact, isTrue);
-
-      final s16 = HeartRateProtocol.decodeMeasurement([0x15, 0x9C, 0x00, 0x00, 0x04]);
-      expect(s16!.bpm, 156);
-      expect(s16.sensorContact, isFalse);
-      expect(s16.rrIntervalsMs, [1000]);
-
-      expect(HeartRateProtocol.zoneLabel(80), 'Rest');
-      expect(HeartRateProtocol.zoneLabel(105), 'Warm-up');
-      expect(HeartRateProtocol.zoneLabel(125), 'Fat Burn');
-      expect(HeartRateProtocol.zoneLabel(145), 'Cardio');
-      expect(HeartRateProtocol.zoneLabel(170), 'Peak');
     });
 
     test('ProtocolRegistry detects and orders all 6 protocols with overrides', () {
@@ -906,9 +894,9 @@ void main() {
       expect(progress.bestStreakDays, 3);
     });
 
-    test('TCX and CSV include heart rate fields when present', () {
+    test('TCX and CSV omit removed heart rate fields', () {
       final rec = WorkoutSessionRecord(
-        id: 'hr_1',
+        id: 'walk_1',
         startedAt: DateTime.utc(2027, 1, 8, 9, 0),
         endedAt: DateTime.utc(2027, 1, 8, 9, 30),
         durationSeconds: 1800,
@@ -917,15 +905,13 @@ void main() {
         avgSpeedKmh: 4.0,
         maxSpeedKmh: 4.8,
         workoutName: 'Zone 2 Walk',
-        avgHeartRateBpm: 126,
-        maxHeartRateBpm: 138,
       );
       final tcx = WorkoutExport.toTcx([rec]);
-      expect(tcx, contains('<AverageHeartRateBpm><Value>126</Value></AverageHeartRateBpm>'));
-      expect(tcx, contains('<MaximumHeartRateBpm><Value>138</Value></MaximumHeartRateBpm>'));
+      expect(tcx, isNot(contains('AverageHeartRateBpm')));
+      expect(tcx, isNot(contains('MaximumHeartRateBpm')));
       final csv = WorkoutSessionRecord.toCsv([rec]);
-      expect(csv, contains('avg_hr_bpm,max_hr_bpm'));
-      expect(csv, contains(',126,138'));
+      expect(csv, isNot(contains('avg_hr_bpm')));
+      expect(csv, isNot(contains('max_hr_bpm')));
     });
   });
 }
