@@ -269,7 +269,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       IconButton(
                         icon: const Icon(Icons.settings_outlined),
-                        tooltip: 'Settings & Diagnostics',
+                        tooltip: 'Settings',
                         onPressed: _openSettings,
                       ),
                       const SizedBox(width: 4),
@@ -288,9 +288,9 @@ class _HomeScreenState extends State<HomeScreen> {
                               label: 'Walk',
                             ),
                             NavigationDestination(
-                              icon: Icon(Icons.timer_outlined),
-                              selectedIcon: Icon(Icons.timer_rounded),
-                              label: 'Timers',
+                              icon: Icon(Icons.directions_run_outlined),
+                              selectedIcon: Icon(Icons.directions_run_rounded),
+                              label: 'Workouts',
                             ),
                             NavigationDestination(
                               icon: Icon(Icons.history_outlined),
@@ -316,9 +316,9 @@ class _HomeScreenState extends State<HomeScreen> {
                                 label: Text('Walk'),
                               ),
                               NavigationRailDestination(
-                                icon: Icon(Icons.timer_outlined),
-                                selectedIcon: Icon(Icons.timer_rounded),
-                                label: Text('Timers'),
+                                icon: Icon(Icons.directions_run_outlined),
+                                selectedIcon: Icon(Icons.directions_run_rounded),
+                                label: Text('Workouts'),
                               ),
                               NavigationRailDestination(
                                 icon: Icon(Icons.history_outlined),

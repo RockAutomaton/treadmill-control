@@ -20,7 +20,7 @@ class SettingsScreen extends StatelessWidget {
 
         return Scaffold(
           appBar: AppBar(
-            title: const Text('Settings & Diagnostics'),
+            title: const Text('Settings'),
           ),
           body: SafeArea(
             child: SingleChildScrollView(
@@ -409,9 +409,23 @@ class SettingsScreen extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 20),
-                      _sectionHeader(context, 'BLE Inspector & Log'),
+                      _sectionHeader(context, 'Advanced'),
                       const SizedBox(height: 8),
                       Card(
+                        child: SwitchListTile(
+                          title: const Text('Show BLE Diagnostics'),
+                          subtitle: const Text(
+                            'Inspect GATT services, raw hex logs, and record remote',
+                          ),
+                          value: controller.showDiagnostics,
+                          onChanged: controller.setShowDiagnostics,
+                        ),
+                      ),
+                      if (controller.showDiagnostics) ...[
+                        const SizedBox(height: 20),
+                        _sectionHeader(context, 'BLE Inspector & Log'),
+                        const SizedBox(height: 8),
+                        Card(
                         child: Padding(
                           padding: const EdgeInsets.all(14),
                           child: Column(
@@ -582,6 +596,7 @@ class SettingsScreen extends StatelessWidget {
                           ),
                         ),
                       ),
+                      ],
                       const SizedBox(height: 22),
                       Center(
                         child: Text(

@@ -159,7 +159,7 @@ void main() {
     );
     await _precacheLogo(tester, ble.themePreset.iconAssetPath);
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('Timers'));
+    await tester.tap(find.text('Workouts'));
     await tester.pump(const Duration(milliseconds: 400));
 
     await expectLater(

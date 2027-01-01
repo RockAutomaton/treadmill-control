@@ -18,7 +18,7 @@ Supports **Android (phones & tablets)**, **macOS**, and **iOS/iPadOS** with zero
     </td>
     <td align="center" width="25%">
       <img src="docs/screenshots/mobile-timers-ocean.png" alt="Timers and intervals (Ocean Dark)" width="220" /><br />
-      <sub><b>Timers &amp; Intervals</b> (Ocean Dark)</sub>
+      <sub><b>Workouts &amp; Intervals</b> (Ocean Dark)</sub>
     </td>
     <td align="center" width="25%">
       <img src="docs/screenshots/mobile-history-light.png" alt="Workout history (Violet Light)" width="220" /><br />
@@ -67,7 +67,7 @@ Have a treadmill that doesn't work yet? Open **Settings & Diagnostics → Record
 - **Safety-first controls** — speed sliders, presets, and selecting a timer never start the belt from idle; Stop is always available while connected; safe confirmation dialog when disconnecting an active belt
 - **Resilient disconnects** — exponential-backoff auto-reconnect preserving live stats, 5s RX heartbeat watchdog, live speed sync when joining a running belt, and optional idle/background BLE release for quick Mac ↔ phone switching
 - **Keyboard shortcuts** (desktop / keyboard tablets) — `Space` (Start/Pause), `Esc` (Stop), `↑` / `↓` (Speed)
-- **Built-in BLE Inspector & Log** — view discovered GATT services/characteristics, readable device info, and copy diagnostics to clipboard
+- **Built-in BLE Inspector & Log** — hidden by default; toggle **Show BLE Diagnostics** in Settings to inspect GATT services, view raw hex logs, record remote packets, or copy diagnostics to clipboard
 
 ## Build & Run
 

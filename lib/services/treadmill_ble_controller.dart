@@ -70,6 +70,7 @@ class TreadmillBleController extends ChangeNotifier {
   static const String _prefWorkoutHistory = 'workout_history';
   static const String _prefDeviceProfiles = 'device_profiles';
   static const String _prefDailyGoalMinutes = 'daily_goal_minutes';
+  static const String _prefShowDiagnostics = 'show_diagnostics';
   static const int _maxHistoryEntries = 200;
   static const List<int> _reconnectDelaysSec = [1, 2, 4, 8, 12, 15];
   static const Duration _watchdogTimeout = Duration(seconds: 5);
@@ -86,6 +87,7 @@ class TreadmillBleController extends ChangeNotifier {
   int get maxReconnectAttempts => _reconnectDelaysSec.length;
   String? reconnectingDeviceName;
   bool showAllDevices = false;
+  bool showDiagnostics = false;
   bool autoReconnect = true;
   bool releaseWhenIdle = false;
   bool keepScreenAwake = true;
@@ -243,6 +245,7 @@ class TreadmillBleController extends ChangeNotifier {
     workoutHistory = WorkoutSessionRecord.decodeList(_prefs?.getString(_prefWorkoutHistory));
     deviceProfiles = DeviceProfile.decodeMap(_prefs?.getString(_prefDeviceProfiles));
     dailyGoalMinutes = _prefs?.getInt(_prefDailyGoalMinutes) ?? 30;
+    showDiagnostics = _prefs?.getBool(_prefShowDiagnostics) ?? false;
     final storedTheme = _prefs?.getString(_prefThemeMode);
     themeMode = switch (storedTheme) {
       'dark' => ThemeMode.dark,
@@ -602,6 +605,12 @@ class TreadmillBleController extends ChangeNotifier {
 
   void setShowAllDevices(bool value) {
     showAllDevices = value;
+    _notify();
+  }
+
+  void setShowDiagnostics(bool value) {
+    showDiagnostics = value;
+    unawaited(_prefs?.setBool(_prefShowDiagnostics, value));
     _notify();
   }
 
