@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:treadmill_control/models/treadmill_types.dart';
+import 'package:treadmill_control/models/workout_export.dart';
 import 'package:treadmill_control/models/workout_history.dart';
 import 'package:treadmill_control/models/workout_plan.dart';
 import 'package:treadmill_control/models/workout_session_tracker.dart';
@@ -621,6 +622,112 @@ void main() {
       final csv = WorkoutSessionRecord.toCsv(decodedRec);
       expect(csv, contains('elevation_gain_m,max_incline_percent'));
       expect(csv, contains('48.5,9.0'));
+    });
+  });
+
+  group('WorkoutExport & Backup', () {
+    test('generates filenames, pretty JSON, valid TCX XML, and imports safely', () async {
+      final walkA = WorkoutSessionRecord(
+        id: 'exp_1',
+        startedAt: DateTime.utc(2027, 1, 5, 8, 30),
+        endedAt: DateTime.utc(2027, 1, 5, 9, 0),
+        durationSeconds: 1800,
+        distanceMeters: 2100,
+        calories: 140,
+        avgSpeedKmh: 4.2,
+        maxSpeedKmh: 5.4,
+        workoutName: 'Hills & Speed <Test>',
+        completedPlan: true,
+        elevationGainMeters: 42.5,
+        maxInclinePercent: 6.0,
+      );
+      final walkB = WorkoutSessionRecord(
+        id: 'exp_2',
+        startedAt: DateTime.utc(2027, 1, 6, 7, 15),
+        endedAt: DateTime.utc(2027, 1, 6, 7, 35),
+        durationSeconds: 1200,
+        distanceMeters: 1200,
+        calories: 70,
+        avgSpeedKmh: 3.6,
+        maxSpeedKmh: 4.0,
+        workoutName: 'Morning Walk',
+      );
+
+      expect(
+        WorkoutExport.filenameFor(
+          WorkoutExportFormat.csv,
+          now: DateTime(2027, 1, 6),
+        ),
+        'treadmill-history-2027-01-06.csv',
+      );
+      expect(
+        WorkoutExport.filenameFor(
+          WorkoutExportFormat.tcx,
+          now: DateTime(2027, 1, 6, 7, 15),
+          singleWalk: true,
+        ),
+        'treadmill-walk-2027-01-06-0715.tcx',
+      );
+
+      // JSON backup round-trip (wrapped format)
+      final jsonText = WorkoutExport.toPrettyJson([walkA, walkB]);
+      expect(jsonText, contains('"schemaVersion": 1'));
+      final parsedWrapped = WorkoutExport.parseBackupJson(jsonText);
+      expect(parsedWrapped, isNotNull);
+      expect(parsedWrapped!.length, 2);
+      expect(parsedWrapped.first.workoutName, 'Hills & Speed <Test>');
+
+      // Raw array fallback & invalid JSON safety
+      final parsedRaw =
+          WorkoutExport.parseBackupJson(WorkoutSessionRecord.encodeList([walkA]));
+      expect(parsedRaw!.length, 1);
+      expect(WorkoutExport.parseBackupJson('not json'), isNull);
+      expect(WorkoutExport.parseBackupJson('{"other": 1}'), isNull);
+
+      // TCX XML structure & escaping
+      final tcx = WorkoutExport.toTcx([walkA]);
+      expect(tcx, contains('<?xml version="1.0" encoding="UTF-8"?>'));
+      expect(tcx, contains('<TrainingCenterDatabase'));
+      expect(tcx, contains('<Activity Sport="Running">'));
+      expect(tcx, contains('<Id>2027-01-05T08:30:00.000Z</Id>'));
+      expect(tcx, contains('<TotalTimeSeconds>1800</TotalTimeSeconds>'));
+      expect(tcx, contains('<DistanceMeters>2100.0</DistanceMeters>'));
+      expect(tcx, contains('<MaximumSpeed>1.500</MaximumSpeed>'));
+      expect(tcx, contains('<Calories>140</Calories>'));
+      expect(tcx, contains('<AltitudeMeters>42.5</AltitudeMeters>'));
+      expect(tcx, contains('<Notes>Hills &amp; Speed &lt;Test&gt;</Notes>'));
+
+      // Deduplicating merge & ordering (newest first)
+      final dupByTime = WorkoutSessionRecord(
+        id: 'different_id',
+        startedAt: walkA.startedAt,
+        endedAt: walkA.endedAt,
+        durationSeconds: walkA.durationSeconds,
+        distanceMeters: walkA.distanceMeters,
+        calories: walkA.calories,
+        avgSpeedKmh: walkA.avgSpeedKmh,
+        maxSpeedKmh: walkA.maxSpeedKmh,
+        workoutName: walkA.workoutName,
+      );
+      final merged = WorkoutExport.mergeRecords(
+        existing: [walkA],
+        incoming: [walkA, dupByTime, walkB],
+      );
+      expect(merged.added, 1);
+      expect(merged.skipped, 2);
+      expect(merged.merged.map((r) => r.id).toList(), ['exp_2', 'exp_1']);
+
+      // Controller import integration (in-memory demo mode)
+      final ble = TreadmillBleController(enableBle: false);
+      addTearDown(ble.dispose);
+      await ble.enterDemoMode(tickTimer: false);
+      final before = ble.visibleHistory.length;
+      final bad = ble.importHistoryFromJson('{bad');
+      expect(bad.valid, isFalse);
+      final ok = ble.importHistoryFromJson(jsonText);
+      expect(ok.valid, isTrue);
+      expect(ok.added, 2);
+      expect(ble.visibleHistory.length, before + 2);
     });
   });
 }

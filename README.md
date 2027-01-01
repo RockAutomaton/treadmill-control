@@ -54,7 +54,7 @@ Have a treadmill that doesn't work yet? Open **Settings & Diagnostics → Copy D
 - **Responsive UI** — single-column layout on phones, two-column dashboard with `NavigationRail` on tablets and macOS desktop
 - **Live telemetry** — animated speed gauge arc with tick marks, soft glow, and target marker; extra-large glanceable Time & Distance readouts, Pace (`min/km` or `min/mi`), and Calories
 - **Timers & interval workouts** — quick countdown timers (`10m`–`60m` or custom) with auto-stop, built-in steady/interval/pyramid plans with visual speed profile bars, segmented progress indicator, and custom multi-interval editor
-- **Workout history & CSV export** — automatically saves walks of 10+ seconds locally with a 7-day activity bar chart, all-time summary, and one-tap CSV export to clipboard
+- **Workout history, export & backup** — automatically saves walks of 10+ seconds locally with a 7-day activity bar chart, all-time summary, file export/share to **CSV**, **JSON backup & restore** (with duplicate detection), and **TCX** (for Strava, Garmin Connect & fitness apps), plus single-walk `.tcx` sharing
 - **Safety-first controls** — speed sliders, presets, and selecting a timer never start the belt from idle; Stop is always available while connected; safe confirmation dialog when disconnecting an active belt
 - **Resilient disconnects** — exponential-backoff auto-reconnect preserving live stats, 5s RX heartbeat watchdog, live speed sync when joining a running belt, and optional idle/background BLE release for quick Mac ↔ phone switching
 - **Keyboard shortcuts** (desktop / keyboard tablets) — `Space` (Start/Pause), `Esc` (Stop), `↑` / `↓` (Speed)

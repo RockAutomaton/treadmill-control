@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../models/treadmill_types.dart';
+import '../models/workout_export.dart';
 import '../models/workout_history.dart';
 import '../models/workout_plan.dart';
 import '../models/workout_session_tracker.dart';
@@ -677,10 +678,58 @@ class TreadmillBleController extends ChangeNotifier {
 
   String exportHistoryCsv() => WorkoutSessionRecord.toCsv(visibleHistory);
 
-  Future<void> copyHistoryCsvToClipboard() async {
-    await Clipboard.setData(ClipboardData(text: exportHistoryCsv()));
-    _log('INFO', 'Copied workout history CSV to clipboard');
+  String formatHistory(
+    WorkoutExportFormat format, {
+    List<WorkoutSessionRecord>? records,
+  }) =>
+      WorkoutExport.formatRecords(records ?? visibleHistory, format);
+
+  Future<void> copyHistoryToClipboard(
+    WorkoutExportFormat format, {
+    List<WorkoutSessionRecord>? records,
+  }) async {
+    await Clipboard.setData(
+      ClipboardData(text: formatHistory(format, records: records)),
+    );
+    _log('INFO', 'Copied workout history ${format.extension.toUpperCase()} to clipboard');
     _notify();
+  }
+
+  Future<void> copyHistoryCsvToClipboard() async {
+    await copyHistoryToClipboard(WorkoutExportFormat.csv);
+  }
+
+  ({int added, int skipped, bool valid}) importHistoryFromJson(String rawJson) {
+    final parsed = WorkoutExport.parseBackupJson(rawJson);
+    if (parsed == null) {
+      return (added: 0, skipped: 0, valid: false);
+    }
+    final result = WorkoutExport.mergeRecords(
+      existing: isDemoMode ? _demoHistory : workoutHistory,
+      incoming: parsed,
+      maxEntries: _maxHistoryEntries,
+    );
+    if (isDemoMode) {
+      _demoHistory = result.merged;
+      _log(
+        'INFO',
+        'Demo: imported ${result.added} walk(s) (${result.skipped} duplicate(s) skipped)',
+      );
+    } else {
+      workoutHistory = result.merged;
+      unawaited(
+        _prefs?.setString(
+          _prefWorkoutHistory,
+          WorkoutSessionRecord.encodeList(workoutHistory),
+        ),
+      );
+      _log(
+        'INFO',
+        'Imported ${result.added} walk(s) (${result.skipped} duplicate(s) skipped)',
+      );
+    }
+    _notify();
+    return (added: result.added, skipped: result.skipped, valid: true);
   }
 
   // MARK: - Demo / Preview Mode

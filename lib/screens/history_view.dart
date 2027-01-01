@@ -1,7 +1,10 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../models/workout_export.dart';
 import '../models/workout_history.dart';
 import '../models/workout_plan.dart';
+import '../services/export_service.dart';
 import '../services/treadmill_ble_controller.dart';
 import '../theme/app_theme.dart';
 
@@ -28,6 +31,296 @@ class HistoryView extends StatelessWidget {
       'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
     ];
     return '${dt.day} ${months[dt.month - 1]} • $time';
+  }
+
+  Rect? _originFromContext(BuildContext context) {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return null;
+    final offset = box.localToGlobal(Offset.zero);
+    return offset & box.size;
+  }
+
+  void _showSnack(BuildContext context, String message) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _exportRecords(
+    BuildContext context,
+    WorkoutExportFormat format, {
+    List<WorkoutSessionRecord>? subset,
+    Rect? shareOrigin,
+  }) async {
+    final list = subset ?? controller.visibleHistory;
+    if (list.isEmpty) return;
+    final isSingle = subset != null && subset.length == 1;
+    final filename = WorkoutExport.filenameFor(
+      format,
+      now: isSingle ? subset.first.startedAt : null,
+      singleWalk: isSingle,
+    );
+    final content = WorkoutExport.formatRecords(list, format);
+
+    try {
+      final result = await ExportService.exportFile(
+        filename: filename,
+        content: content,
+        mimeType: format.mimeType,
+        subject: isSingle
+            ? subset.first.workoutName
+            : 'Treadmill Control History',
+        shareOrigin: shareOrigin,
+      );
+      if (result.saved && result.message != null && context.mounted) {
+        _showSnack(context, result.message!);
+      }
+    } catch (e) {
+      if (context.mounted) {
+        _showSnack(context, 'Export failed: $e');
+      }
+    }
+  }
+
+  Future<void> _handleImportResult(
+    BuildContext context,
+    String rawJson,
+  ) async {
+    final res = controller.importHistoryFromJson(rawJson);
+    if (!res.valid) {
+      _showSnack(context, 'Could not read backup JSON. Check file format.');
+      return;
+    }
+    if (res.added == 0 && res.skipped > 0) {
+      _showSnack(
+        context,
+        'All ${res.skipped} walk(s) were already in your history.',
+      );
+      return;
+    }
+    final dupNote =
+        res.skipped > 0 ? ' (${res.skipped} duplicate(s) skipped)' : '';
+    _showSnack(context, 'Imported ${res.added} walk(s)$dupNote.');
+  }
+
+  Future<void> _openExportSheet(BuildContext context) async {
+    final records = controller.visibleHistory;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      constraints: const BoxConstraints(maxWidth: 520),
+      builder: (sheetContext) {
+        final cs = Theme.of(sheetContext).colorScheme;
+        return SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.ios_share_rounded, size: 20, color: cs.primary),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Export & Backup',
+                      style: Theme.of(sheetContext)
+                          .textTheme
+                          .titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w800),
+                    ),
+                    const Spacer(),
+                    Text(
+                      controller.isDemoMode
+                          ? '${records.length} demo walks'
+                          : '${records.length} walk${records.length == 1 ? '' : 's'}',
+                      style: Theme.of(sheetContext)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(color: cs.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                if (records.isNotEmpty) ...[
+                  _exportFormatTile(
+                    sheetContext,
+                    format: WorkoutExportFormat.csv,
+                    icon: Icons.table_chart_outlined,
+                    allowCopy: true,
+                  ),
+                  const SizedBox(height: 10),
+                  _exportFormatTile(
+                    sheetContext,
+                    format: WorkoutExportFormat.json,
+                    icon: Icons.data_object_rounded,
+                    allowCopy: true,
+                  ),
+                  const SizedBox(height: 10),
+                  _exportFormatTile(
+                    sheetContext,
+                    format: WorkoutExportFormat.tcx,
+                    icon: Icons.directions_run_rounded,
+                    allowCopy: false,
+                  ),
+                  const SizedBox(height: 16),
+                  const Divider(height: 1),
+                  const SizedBox(height: 14),
+                ] else ...[
+                  Text(
+                    'No walks recorded yet. Restore a previous JSON backup below.',
+                    style: Theme.of(sheetContext)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: cs.onSurfaceVariant),
+                  ),
+                  const SizedBox(height: 14),
+                ],
+                Text(
+                  'Restore from Backup',
+                  style: Theme.of(sheetContext).textTheme.labelMedium?.copyWith(
+                        color: cs.primary,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.4,
+                      ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    FilledButton.tonalIcon(
+                      onPressed: () async {
+                        try {
+                          final raw = await ExportService.pickBackupJsonFile();
+                          if (raw == null || !sheetContext.mounted) return;
+                          Navigator.of(sheetContext).pop();
+                          if (context.mounted) {
+                            await _handleImportResult(context, raw);
+                          }
+                        } catch (e) {
+                          if (sheetContext.mounted) {
+                            _showSnack(sheetContext, 'Import failed: $e');
+                          }
+                        }
+                      },
+                      icon: const Icon(Icons.folder_open_rounded, size: 18),
+                      label: const Text('Import JSON File'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final data =
+                            await Clipboard.getData(Clipboard.kTextPlain);
+                        final text = data?.text ?? '';
+                        if (!sheetContext.mounted) return;
+                        Navigator.of(sheetContext).pop();
+                        if (context.mounted) {
+                          if (text.trim().isEmpty) {
+                            _showSnack(context, 'Clipboard is empty.');
+                          } else {
+                            await _handleImportResult(context, text);
+                          }
+                        }
+                      },
+                      icon: const Icon(Icons.content_paste_rounded, size: 18),
+                      label: const Text('Paste JSON'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _exportFormatTile(
+    BuildContext sheetContext, {
+    required WorkoutExportFormat format,
+    required IconData icon,
+    required bool allowCopy,
+  }) {
+    final cs = Theme.of(sheetContext).colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: cs.onSurface.withValues(alpha: 0.08)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: cs.primary.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(icon, size: 20, color: cs.primary),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${format.label} (.${format.extension})',
+                  style: Theme.of(sheetContext)
+                      .textTheme
+                      .bodyMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  format.description,
+                  style: Theme.of(sheetContext)
+                      .textTheme
+                      .bodySmall
+                      ?.copyWith(color: cs.onSurfaceVariant),
+                ),
+              ],
+            ),
+          ),
+          if (allowCopy)
+            IconButton(
+              icon: const Icon(Icons.copy_rounded, size: 18),
+              tooltip: 'Copy ${format.extension.toUpperCase()}',
+              onPressed: () async {
+                await controller.copyHistoryToClipboard(format);
+                if (!sheetContext.mounted) return;
+                _showSnack(
+                  sheetContext,
+                  'Copied ${format.extension.toUpperCase()} to clipboard',
+                );
+              },
+            ),
+          Builder(
+            builder: (btnCtx) => FilledButton(
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+              onPressed: () async {
+                final origin = _originFromContext(btnCtx);
+                await _exportRecords(
+                  sheetContext,
+                  format,
+                  shareOrigin: origin,
+                );
+              },
+              child: const Text('Export'),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _confirmClearAll(BuildContext context) async {
@@ -180,27 +473,17 @@ class HistoryView extends StatelessWidget {
                   ),
             ),
             const Spacer(),
-            if (records.isNotEmpty) ...[
-              TextButton.icon(
-                onPressed: () async {
-                  await controller.copyHistoryCsvToClipboard();
-                  if (!context.mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('History CSV copied to clipboard'),
-                      duration: Duration(seconds: 2),
-                    ),
-                  );
-                },
-                icon: const Icon(Icons.download_outlined, size: 17),
-                label: const Text('Export CSV'),
-              ),
+            TextButton.icon(
+              onPressed: () => _openExportSheet(context),
+              icon: const Icon(Icons.ios_share_rounded, size: 17),
+              label: const Text('Export'),
+            ),
+            if (records.isNotEmpty)
               TextButton.icon(
                 onPressed: () => _confirmClearAll(context),
                 icon: const Icon(Icons.delete_sweep_outlined, size: 18),
                 label: const Text('Clear'),
               ),
-            ],
           ],
         ),
         const SizedBox(height: 8),
@@ -358,9 +641,23 @@ class HistoryView extends StatelessWidget {
                     ],
                   ),
                 ),
+                Builder(
+                  builder: (btnCtx) => IconButton(
+                    icon: const Icon(Icons.ios_share_rounded, size: 17),
+                    tooltip: 'Export walk (.tcx)',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _exportRecords(
+                      context,
+                      WorkoutExportFormat.tcx,
+                      subset: [record],
+                      shareOrigin: _originFromContext(btnCtx),
+                    ),
+                  ),
+                ),
                 IconButton(
                   icon: const Icon(Icons.delete_outline_rounded, size: 18),
                   tooltip: 'Delete entry',
+                  visualDensity: VisualDensity.compact,
                   onPressed: () => controller.deleteHistoryEntry(record.id),
                 ),
               ],
