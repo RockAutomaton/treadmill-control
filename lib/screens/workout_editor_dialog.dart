@@ -9,11 +9,13 @@ class WorkoutEditorDialog extends StatefulWidget {
     this.initialPlan,
     required this.speedUnit,
     required this.speedRange,
+    this.inclineRange = InclineRange.unsupported,
   });
 
   final WorkoutPlan? initialPlan;
   final SpeedUnit speedUnit;
   final SpeedRange speedRange;
+  final InclineRange inclineRange;
 
   @override
   State<WorkoutEditorDialog> createState() => _WorkoutEditorDialogState();
@@ -24,6 +26,7 @@ class _EditableSegment {
     required String label,
     required int durationSeconds,
     required this.speedKmh,
+    this.inclinePercent,
   })  : labelController = TextEditingController(text: label),
         minutesController =
             TextEditingController(text: '${durationSeconds ~/ 60}'),
@@ -34,6 +37,7 @@ class _EditableSegment {
   final TextEditingController minutesController;
   final TextEditingController secondsController;
   double speedKmh;
+  double? inclinePercent;
 
   int get totalSeconds {
     final m = int.tryParse(minutesController.text.trim()) ?? 0;
@@ -48,6 +52,7 @@ class _EditableSegment {
       label: lbl.isEmpty ? 'Interval' : lbl,
       durationSeconds: totalSeconds,
       speedKmh: (speedKmh * 10.0).round() / 10.0,
+      inclinePercent: inclinePercent,
     );
   }
 
@@ -76,6 +81,9 @@ class _WorkoutEditorDialogState extends State<WorkoutEditorDialog> {
               label: s.label,
               durationSeconds: s.durationSeconds,
               speedKmh: widget.speedRange.clamp(s.speedKmh),
+              inclinePercent: s.inclinePercent != null && widget.inclineRange.isSupported
+                  ? widget.inclineRange.snap(s.inclinePercent!)
+                  : s.inclinePercent,
             ),
           )
           .toList();
@@ -147,6 +155,14 @@ class _WorkoutEditorDialogState extends State<WorkoutEditorDialog> {
     final nextKmh = widget.speedUnit.toKmh(currentDisplay + deltaDisplay);
     setState(() {
       seg.speedKmh = (widget.speedRange.clamp(nextKmh) * 10.0).round() / 10.0;
+    });
+  }
+
+  void _adjustIncline(_EditableSegment seg, double delta) {
+    if (!widget.inclineRange.isSupported) return;
+    final current = seg.inclinePercent ?? 0.0;
+    setState(() {
+      seg.inclinePercent = widget.inclineRange.snap(current + delta);
     });
   }
 
@@ -333,6 +349,41 @@ class _WorkoutEditorDialogState extends State<WorkoutEditorDialog> {
                               ),
                             ],
                           ),
+                          if (widget.inclineRange.isSupported)
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton.filledTonal(
+                                  onPressed: () => _adjustIncline(
+                                    seg,
+                                    -widget.inclineRange.incrementPercent,
+                                  ),
+                                  icon: const Icon(Icons.remove_rounded, size: 18),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(horizontal: 6),
+                                  child: Text(
+                                    '▲ ${(seg.inclinePercent ?? 0).toStringAsFixed(widget.inclineRange.incrementPercent < 1 ? 1 : 0)}%',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontFeatures: [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                IconButton.filledTonal(
+                                  onPressed: () => _adjustIncline(
+                                    seg,
+                                    widget.inclineRange.incrementPercent,
+                                  ),
+                                  icon: const Icon(Icons.add_rounded, size: 18),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                              ],
+                            ),
                         ],
                       ),
                     ],

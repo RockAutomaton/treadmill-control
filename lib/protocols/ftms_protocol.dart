@@ -25,6 +25,7 @@ class FtmsProtocol {
   static const int opRequestControl = 0x00;
   static const int opReset = 0x01;
   static const int opSetTargetSpeed = 0x02;
+  static const int opSetTargetInclination = 0x03;
   static const int opStartOrResume = 0x07;
   static const int opStopOrPause = 0x08;
   static const int opResponseCode = 0x80;
@@ -59,6 +60,39 @@ class FtmsProtocol {
     final clamped = range.clamp(kmh);
     final value = (clamped * 100.0).round().clamp(0, 0xFFFF);
     return [opSetTargetSpeed, value & 0xFF, (value >> 8) & 0xFF];
+  }
+
+  static List<int> setTargetInclinationCommand(
+    double percent, {
+    InclineRange range = const InclineRange(
+      minPercent: -10.0,
+      maxPercent: 20.0,
+      incrementPercent: 0.5,
+    ),
+  }) {
+    final snapped = range.snap(percent);
+    final raw = (snapped * 10.0).round().clamp(-32768, 32767);
+    return [opSetTargetInclination, raw & 0xFF, (raw >> 8) & 0xFF];
+  }
+
+  static InclineRange? decodeSupportedInclineRange(List<int> bytes) {
+    if (bytes.length < 6) return null;
+    final minPct = _readInt16LE(bytes, 0) * 0.1;
+    final maxPct = _readInt16LE(bytes, 2) * 0.1;
+    final incRaw = _readUInt16LE(bytes, 4);
+    final incPct = incRaw > 0 ? incRaw * 0.1 : 0.5;
+    if (maxPct < minPct) return null;
+    return InclineRange.safe(
+      minPercent: minPct,
+      maxPercent: maxPct,
+      incrementPercent: incPct,
+    );
+  }
+
+  static bool supportsInclineTarget(List<int> featureBytes) {
+    if (featureBytes.length < 8) return false;
+    final target = _readUInt32LE(featureBytes, 4);
+    return (target & (1 << 1)) != 0;
   }
 
   static SpeedRange? decodeSupportedSpeedRange(List<int> bytes) {

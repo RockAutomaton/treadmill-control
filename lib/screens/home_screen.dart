@@ -168,6 +168,7 @@ class _HomeScreenState extends State<HomeScreen> {
         initialPlan: existing,
         speedUnit: ble.speedUnit,
         speedRange: ble.speedRange,
+        inclineRange: ble.inclineRange,
       ),
     );
     if (result != null) {
@@ -202,6 +203,30 @@ class _HomeScreenState extends State<HomeScreen> {
             },
             const SingleActivator(LogicalKeyboardKey.arrowDown): () {
               if (ble.isConnected) _triggerAdjustSpeed(-step);
+            },
+            const SingleActivator(LogicalKeyboardKey.arrowUp, shift: true): () {
+              if (ble.isConnected && ble.inclineRange.isSupported) {
+                HapticFeedback.selectionClick();
+                ble.adjustIncline(ble.inclineRange.incrementPercent);
+              }
+            },
+            const SingleActivator(LogicalKeyboardKey.arrowDown, shift: true): () {
+              if (ble.isConnected && ble.inclineRange.isSupported) {
+                HapticFeedback.selectionClick();
+                ble.adjustIncline(-ble.inclineRange.incrementPercent);
+              }
+            },
+            const SingleActivator(LogicalKeyboardKey.bracketRight): () {
+              if (ble.isConnected && ble.inclineRange.isSupported) {
+                HapticFeedback.selectionClick();
+                ble.adjustIncline(ble.inclineRange.incrementPercent);
+              }
+            },
+            const SingleActivator(LogicalKeyboardKey.bracketLeft): () {
+              if (ble.isConnected && ble.inclineRange.isSupported) {
+                HapticFeedback.selectionClick();
+                ble.adjustIncline(-ble.inclineRange.incrementPercent);
+              }
             },
           },
           child: Focus(
@@ -387,6 +412,10 @@ class _HomeScreenState extends State<HomeScreen> {
                     _buildGlanceableStatsGrid(context),
                     const SizedBox(height: 12),
                     _buildSpeedControlsCard(context),
+                    if (ble.inclineRange.isSupported) ...[
+                      const SizedBox(height: 12),
+                      _buildInclineControlsCard(context),
+                    ],
                   ],
                 ),
               ),
@@ -402,6 +431,10 @@ class _HomeScreenState extends State<HomeScreen> {
               _buildGlanceableStatsGrid(context),
               const SizedBox(height: 12),
               _buildSpeedControlsCard(context),
+              if (ble.inclineRange.isSupported) ...[
+                const SizedBox(height: 12),
+                _buildInclineControlsCard(context),
+              ],
             ],
           ),
       ],
@@ -750,7 +783,14 @@ class _HomeScreenState extends State<HomeScreen> {
                 children: [
                   Expanded(
                     child: Text(
-                      '${runner.currentSegmentIndex + 1}/${plan.segments.length} • ${currentSeg.label} • ${ble.speedUnit.toDisplay(currentSeg.speedKmh).toStringAsFixed(1)} ${ble.speedUnit.label}',
+                      [
+                        '${runner.currentSegmentIndex + 1}/${plan.segments.length}',
+                        currentSeg.label,
+                        '${ble.speedUnit.toDisplay(currentSeg.speedKmh).toStringAsFixed(1)} ${ble.speedUnit.label}',
+                        if (ble.inclineRange.isSupported &&
+                            currentSeg.inclinePercent != null)
+                          '${currentSeg.inclinePercent!.toStringAsFixed(currentSeg.inclinePercent!.truncateToDouble() == currentSeg.inclinePercent! ? 0 : 1)}%',
+                      ].join(' • '),
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                             fontWeight: FontWeight.w600,
                           ),
@@ -1250,7 +1290,9 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
             Text(
-              '${isRunning ? 'Target' : 'Start speed'}: ${displayTarget.toStringAsFixed(1)} ${ble.speedUnit.label}',
+              ble.inclineRange.isSupported
+                  ? '${isRunning ? 'Target' : 'Start speed'}: ${displayTarget.toStringAsFixed(1)} ${ble.speedUnit.label} • Incline: ${ble.telemetry.inclinePercent.toStringAsFixed(ble.inclineRange.incrementPercent < 1 ? 1 : 0)}%'
+                  : '${isRunning ? 'Target' : 'Start speed'}: ${displayTarget.toStringAsFixed(1)} ${ble.speedUnit.label}',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: cs.onSurfaceVariant,
                     fontWeight: FontWeight.w600,
@@ -1652,6 +1694,179 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _buildInclineControlsCard(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final range = ble.inclineRange;
+    final step = range.incrementPercent;
+    final decimals = step < 1.0 ? 1 : 0;
+    final current = ble.targetInclinePercent.clamp(range.minPercent, range.maxPercent);
+    final presets = range.presets;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.terrain_rounded, size: 17, color: cs.primary),
+                const SizedBox(width: 6),
+                Text(
+                  'Incline Control',
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: cs.primary.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    'Target ${current.toStringAsFixed(decimals)}%',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      color: cs.primary,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  '±${step.toStringAsFixed(decimals)}%',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: cs.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                FilledButton.tonal(
+                  onPressed: ble.isConnected
+                      ? () {
+                          HapticFeedback.selectionClick();
+                          ble.adjustIncline(-step);
+                        }
+                      : null,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(52, 48),
+                    padding: EdgeInsets.zero,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: const Icon(Icons.remove_rounded, size: 24),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    children: [
+                      Slider(
+                        value: current,
+                        min: range.minPercent,
+                        max: range.maxPercent,
+                        divisions: ((range.maxPercent - range.minPercent) / step)
+                            .round()
+                            .clamp(1, 200),
+                        onChanged: ble.isConnected
+                            ? (v) => ble.setIncline(v, sendToDevice: false)
+                            : null,
+                        onChangeEnd: ble.isConnected
+                            ? (v) {
+                                HapticFeedback.selectionClick();
+                                ble.setIncline(v);
+                              }
+                            : null,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              '${range.minPercent.toStringAsFixed(decimals)}%',
+                              style: TextStyle(
+                                fontSize: 10,
+                                color: cs.onSurfaceVariant,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                            Text(
+                              '${range.maxPercent.toStringAsFixed(decimals)}%',
+                              style: TextStyle(
+                                fontSize: 10,
+                                color: cs.onSurfaceVariant,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.tonal(
+                  onPressed: ble.isConnected
+                      ? () {
+                          HapticFeedback.selectionClick();
+                          ble.adjustIncline(step);
+                        }
+                      : null,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(52, 48),
+                    padding: EdgeInsets.zero,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: const Icon(Icons.add_rounded, size: 24),
+                ),
+              ],
+            ),
+            if (presets.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.spaceEvenly,
+                children: presets.map((preset) {
+                  final selected = (current - preset).abs() < 0.08;
+                  final label = preset == preset.roundToDouble()
+                      ? '${preset.round()}%'
+                      : '${preset.toStringAsFixed(1)}%';
+                  return ChoiceChip(
+                    label: Text(
+                      label,
+                      style: const TextStyle(
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    selected: selected,
+                    onSelected: ble.isConnected
+                        ? (_) {
+                            HapticFeedback.selectionClick();
+                            ble.setIncline(preset);
+                          }
+                        : null,
+                  );
+                }).toList(),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   // MARK: - Tab 1: Timers & Interval Workouts
 
   Widget _buildTimersTab(BuildContext context) {
@@ -1835,6 +2050,10 @@ class _HomeScreenState extends State<HomeScreen> {
                         final spd = ble.speedUnit
                             .toDisplay(seg.speedKmh)
                             .toStringAsFixed(1);
+                        final inc = seg.inclinePercent;
+                        final incLabel = (inc != null && inc != 0)
+                            ? ' • ${inc == inc.roundToDouble() ? inc.round() : inc.toStringAsFixed(1)}%'
+                            : '';
                         return Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 8,
@@ -1846,7 +2065,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
-                            '${seg.label} $dur @ $spd',
+                            '${seg.label} $dur @ $spd$incLabel',
                             style: const TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w500,

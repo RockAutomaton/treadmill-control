@@ -170,6 +170,19 @@ class SettingsScreen extends StatelessWidget {
                                 }
                               },
                             ),
+                            if (controller.isDemoMode) ...[
+                              const Divider(height: 1),
+                              SwitchListTile(
+                                title: const Text(
+                                  'Simulate incline treadmill (0–12%)',
+                                ),
+                                subtitle: const Text(
+                                  'Preview incline controls, hill intervals, and elevation gain',
+                                ),
+                                value: controller.demoSimulateIncline,
+                                onChanged: controller.setDemoSimulateIncline,
+                              ),
+                            ],
                             if (controller.savedDeviceId != null) ...[
                               const Divider(height: 1),
                               ListTile(
@@ -199,6 +212,7 @@ class SettingsScreen extends StatelessWidget {
                               _ShortcutHint(keys: 'Space', label: 'Start / Pause'),
                               _ShortcutHint(keys: 'Esc', label: 'Stop'),
                               _ShortcutHint(keys: '↑ / ↓', label: 'Adjust Speed'),
+                              _ShortcutHint(keys: 'Shift + ↑/↓', label: 'Incline'),
                             ],
                           ),
                         ),

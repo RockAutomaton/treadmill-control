@@ -83,6 +83,9 @@ class TreadmillBleController extends ChangeNotifier {
   TreadmillTelemetry telemetry = const TreadmillTelemetry();
   double targetSpeedKmh = 2.0;
   SpeedRange speedRange = SpeedRange.defaultRange;
+  double targetInclinePercent = 0.0;
+  InclineRange inclineRange = InclineRange.unsupported;
+  bool demoSimulateIncline = false;
   SpeedUnit speedUnit = SpeedUnit.kmh;
   List<GattServiceInfo> discoveredGatt = [];
   Map<String, String> readableCharacteristics = {};
@@ -126,6 +129,9 @@ class TreadmillBleController extends ChangeNotifier {
   bool _hasSyncedRunningSpeed = false;
   bool _userDisconnected = false;
   bool _ftmsControlGranted = false;
+  bool _ftmsSupportsInclineTarget = false;
+  InclineRange? _ftmsInclineRange;
+  InclineRange? _fitShowInclineRange;
   bool _pendingFtmsStart = false;
   bool _fitShowSupportsPauseV11 = false;
   final WorkoutSessionTracker _session = WorkoutSessionTracker();
@@ -138,6 +144,9 @@ class TreadmillBleController extends ChangeNotifier {
   double _sessionMaxSpeedKmh = 0;
   double _sessionSpeedSum = 0;
   int _sessionSpeedSamples = 0;
+  double _sessionElevationGainMeters = 0;
+  double _sessionMaxInclinePercent = 0;
+  double _lastElevationDistanceMeters = 0;
   String? _sessionWorkoutName;
   bool _sessionRecorded = false;
   bool _disposed = false;
@@ -358,10 +367,16 @@ class TreadmillBleController extends ChangeNotifier {
         case WorkoutTickEvent.segmentChanged:
           final seg = res.newSegment!;
           HapticFeedback.mediumImpact();
+          final incText = (inclineRange.isSupported && seg.inclinePercent != null)
+              ? ', ${seg.inclinePercent!.toStringAsFixed(1)}%'
+              : '';
           _log(
             'INFO',
-            'Interval → ${seg.label} (${seg.speedKmh.toStringAsFixed(1)} km/h)',
+            'Interval → ${seg.label} (${seg.speedKmh.toStringAsFixed(1)} km/h$incText)',
           );
+          if (inclineRange.isSupported && seg.inclinePercent != null) {
+            unawaited(setIncline(seg.inclinePercent!));
+          }
           unawaited(setSpeed(seg.speedKmh));
           _notify();
         case WorkoutTickEvent.completed:
@@ -416,15 +431,22 @@ class TreadmillBleController extends ChangeNotifier {
 
   Future<void> armOrStartWorkout(WorkoutPlan plan) async {
     workoutRunner.load(plan);
-    final firstSpeed = speedRange.clamp(plan.segments.first.speedKmh);
+    final first = plan.segments.first;
+    final firstSpeed = speedRange.clamp(first.speedKmh);
     final alreadyRunning =
         isConnected && telemetry.runState == TreadmillRunState.running;
     if (!alreadyRunning || !plan.isSingleTimer) {
       targetSpeedKmh = (firstSpeed * 10.0).round() / 10.0;
     }
+    if (inclineRange.isSupported && first.inclinePercent != null) {
+      targetInclinePercent = inclineRange.snap(first.inclinePercent!);
+    }
     _log('INFO', 'Loaded workout: ${plan.name} (${plan.formattedTotalDuration})');
     _notify();
     if (alreadyRunning && !plan.isSingleTimer) {
+      if (inclineRange.isSupported && first.inclinePercent != null) {
+        await setIncline(targetInclinePercent);
+      }
       await setSpeed(targetSpeedKmh);
     }
   }
@@ -444,9 +466,15 @@ class TreadmillBleController extends ChangeNotifier {
     final next = workoutRunner.skipToNextSegment();
     if (next == null) return;
     targetSpeedKmh = (speedRange.clamp(next.speedKmh) * 10.0).round() / 10.0;
+    if (inclineRange.isSupported && next.inclinePercent != null) {
+      targetInclinePercent = inclineRange.snap(next.inclinePercent!);
+    }
     _log('INFO', 'Skipped to interval: ${next.label} (${targetSpeedKmh.toStringAsFixed(1)} km/h)');
     _notify();
     if (isConnected && telemetry.runState == TreadmillRunState.running) {
+      if (inclineRange.isSupported && next.inclinePercent != null) {
+        await setIncline(targetInclinePercent);
+      }
       await setSpeed(targetSpeedKmh);
     }
   }
@@ -529,8 +557,33 @@ class TreadmillBleController extends ChangeNotifier {
     _sessionMaxSpeedKmh = 0;
     _sessionSpeedSum = 0;
     _sessionSpeedSamples = 0;
+    _sessionElevationGainMeters = 0;
+    _sessionMaxInclinePercent = 0;
+    _lastElevationDistanceMeters = 0;
     _sessionWorkoutName = null;
     _sessionRecorded = false;
+  }
+
+  void _syncActiveInclineRange() {
+    if (isDemoMode) {
+      inclineRange = demoSimulateIncline
+          ? const InclineRange(
+              minPercent: 0,
+              maxPercent: 12,
+              incrementPercent: 0.5,
+            )
+          : InclineRange.unsupported;
+    } else if (activeProtocol == TreadmillProtocol.ftms) {
+      inclineRange = (_ftmsSupportsInclineTarget && _ftmsInclineRange != null)
+          ? _ftmsInclineRange!
+          : InclineRange.unsupported;
+    } else if (activeProtocol == TreadmillProtocol.fitShow) {
+      inclineRange = _fitShowInclineRange ?? InclineRange.unsupported;
+    } else {
+      inclineRange = InclineRange.unsupported;
+    }
+    targetInclinePercent =
+        inclineRange.isSupported ? inclineRange.snap(targetInclinePercent) : 0.0;
   }
 
   void _recordCurrentSessionIfEligible({required bool completedPlan}) {
@@ -562,6 +615,8 @@ class TreadmillBleController extends ChangeNotifier {
           workoutRunner.activePlan?.name ??
           'Free Walk',
       completedPlan: completedPlan,
+      elevationGainMeters: _sessionElevationGainMeters,
+      maxInclinePercent: _sessionMaxInclinePercent,
     );
     _sessionRecorded = true;
     if (isDemoMode) {
@@ -630,11 +685,29 @@ class TreadmillBleController extends ChangeNotifier {
 
   // MARK: - Demo / Preview Mode
 
+  void setDemoSimulateIncline(bool enabled) {
+    demoSimulateIncline = enabled;
+    if (isDemoMode) {
+      _syncActiveInclineRange();
+      if (!inclineRange.isSupported) {
+        telemetry = telemetry.copyWith(inclinePercent: 0);
+      }
+      _log(
+        'INFO',
+        enabled
+            ? 'Demo: simulated incline enabled (0–12%)'
+            : 'Demo: simulated incline disabled (flat pad)',
+      );
+    }
+    _notify();
+  }
+
   Future<void> enterDemoMode({
     bool startRunning = false,
     WorkoutPlan? activePlan,
     int initialElapsedSeconds = 0,
     double? initialSpeedKmh,
+    bool? simulateIncline,
     bool tickTimer = true,
   }) async {
     if (isConnected && !isDemoMode) {
@@ -647,11 +720,16 @@ class TreadmillBleController extends ChangeNotifier {
     isConnecting = false;
     isReconnecting = false;
     lastError = null;
+    if (simulateIncline != null) {
+      demoSimulateIncline = simulateIncline;
+    }
     connectedDeviceName = 'Demo Walking Pad';
     availableProtocols = [TreadmillProtocol.fitShow, TreadmillProtocol.ftms];
     activeProtocol = TreadmillProtocol.fitShow;
     speedRange = const SpeedRange(minKmh: 1.0, maxKmh: 6.0, incrementKmh: 0.1);
     targetSpeedKmh = speedRange.clamp(initialSpeedKmh ?? 3.2);
+    _syncActiveInclineRange();
+    targetInclinePercent = 0.0;
     _session.reset();
     _resetSessionRecordTracking();
 
@@ -761,6 +839,11 @@ class TreadmillBleController extends ChangeNotifier {
       if (!activePlan.isSingleTimer && workoutRunner.currentSegment != null && initialSpeedKmh == null) {
         targetSpeedKmh = speedRange.clamp(workoutRunner.currentSegment!.speedKmh);
       }
+      if (inclineRange.isSupported &&
+          workoutRunner.currentSegment?.inclinePercent != null) {
+        targetInclinePercent =
+            inclineRange.snap(workoutRunner.currentSegment!.inclinePercent!);
+      }
     } else {
       workoutRunner.clear();
     }
@@ -769,15 +852,22 @@ class TreadmillBleController extends ChangeNotifier {
       final elapsed = initialElapsedSeconds > 0 ? initialElapsedSeconds : 0;
       final distMeters = (targetSpeedKmh / 3.6) * elapsed;
       final kcal = (distMeters * 0.055).round();
+      final activeIncline =
+          inclineRange.isSupported ? targetInclinePercent : 0.0;
       _sessionStartedAt = now.subtract(Duration(seconds: elapsed));
       _sessionMaxSpeedKmh = targetSpeedKmh;
       _sessionSpeedSum = targetSpeedKmh;
       _sessionSpeedSamples = 1;
+      _sessionMaxInclinePercent = activeIncline;
+      _sessionElevationGainMeters =
+          activeIncline > 0 ? distMeters * (activeIncline / 100.0) : 0.0;
+      _lastElevationDistanceMeters = distMeters;
       _sessionWorkoutName = workoutRunner.activePlan?.name ?? 'Free Walk';
       telemetry = _session.applyTelemetry(
         TreadmillTelemetry(
           runState: TreadmillRunState.running,
           speedKmh: targetSpeedKmh,
+          inclinePercent: activeIncline,
           elapsedSeconds: elapsed,
           distanceMeters: distMeters,
           calories: kcal,
@@ -812,18 +902,27 @@ class TreadmillBleController extends ChangeNotifier {
         return;
       }
       final nextSpeed = targetSpeedKmh;
+      final nextIncline = inclineRange.isSupported ? targetInclinePercent : 0.0;
+      final stepDist = nextSpeed / 3.6;
       final nextElapsed = telemetry.elapsedSeconds + 1;
-      final nextDist = telemetry.distanceMeters + (nextSpeed / 3.6);
+      final nextDist = telemetry.distanceMeters + stepDist;
       final nextKcal = (nextDist * 0.055).round();
       _sessionSpeedSum += nextSpeed;
       _sessionSpeedSamples++;
       if (nextSpeed > _sessionMaxSpeedKmh) {
         _sessionMaxSpeedKmh = nextSpeed;
       }
+      if (nextIncline > 0) {
+        _sessionElevationGainMeters += stepDist * (nextIncline / 100.0);
+        if (nextIncline > _sessionMaxInclinePercent) {
+          _sessionMaxInclinePercent = nextIncline;
+        }
+      }
       telemetry = _session.applyTelemetry(
         TreadmillTelemetry(
           runState: TreadmillRunState.running,
           speedKmh: nextSpeed,
+          inclinePercent: nextIncline,
           elapsedSeconds: nextElapsed,
           distanceMeters: nextDist,
           calories: nextKcal,
@@ -833,10 +932,17 @@ class TreadmillBleController extends ChangeNotifier {
         final res = workoutRunner.tick(isBeltRunning: true);
         if (res.event == WorkoutTickEvent.segmentChanged && res.newSegment != null) {
           targetSpeedKmh = speedRange.clamp(res.newSegment!.speedKmh);
+          if (inclineRange.isSupported && res.newSegment!.inclinePercent != null) {
+            targetInclinePercent =
+                inclineRange.snap(res.newSegment!.inclinePercent!);
+          }
           HapticFeedback.mediumImpact();
+          final incText = (inclineRange.isSupported && res.newSegment!.inclinePercent != null)
+              ? ', ${targetInclinePercent.toStringAsFixed(1)}%'
+              : '';
           _log(
             'INFO',
-            'Demo interval → ${res.newSegment!.label} (${targetSpeedKmh.toStringAsFixed(1)} km/h)',
+            'Demo interval → ${res.newSegment!.label} (${targetSpeedKmh.toStringAsFixed(1)} km/h$incText)',
           );
         } else if (res.event == WorkoutTickEvent.completed) {
           HapticFeedback.heavyImpact();
@@ -1180,7 +1286,12 @@ class TreadmillBleController extends ChangeNotifier {
     _lastLoggedRx.clear();
     telemetry = const TreadmillTelemetry();
     speedRange = SpeedRange.defaultRange;
+    inclineRange = InclineRange.unsupported;
+    targetInclinePercent = 0.0;
     _ftmsControlGranted = false;
+    _ftmsSupportsInclineTarget = false;
+    _ftmsInclineRange = null;
+    _fitShowInclineRange = null;
     _pendingFtmsStart = false;
     _fitShowSupportsPauseV11 = false;
     _session.reset();
@@ -1235,6 +1346,7 @@ class TreadmillBleController extends ChangeNotifier {
     _pausedResumeSpeedKmh = null;
     _fitShowPendingTargetSpeedKmh = null;
     activeProtocol = proto;
+    _syncActiveInclineRange();
     _log('INFO', 'Switched active protocol to ${proto.displayName}');
     _notify();
     await _activateProtocol(proto);
@@ -1263,8 +1375,9 @@ class TreadmillBleController extends ChangeNotifier {
       if (hasKingSmith) found.add(TreadmillProtocol.kingSmith);
     }
 
-    // Read FTMS speed range & features up front when available
+    // Read FTMS speed/incline ranges & features up front when available
     await _readIfReadable(FtmsProtocol.serviceUuid, FtmsProtocol.speedRangeUuid);
+    await _readIfReadable(FtmsProtocol.serviceUuid, FtmsProtocol.inclineRangeUuid);
     await _readIfReadable(FtmsProtocol.serviceUuid, FtmsProtocol.featureUuid);
     await _readIfReadable('180A', '2A29');
     await _readIfReadable('180A', '2A24');
@@ -1272,6 +1385,7 @@ class TreadmillBleController extends ChangeNotifier {
 
     availableProtocols = found;
     activeProtocol = found.isNotEmpty ? found.first : TreadmillProtocol.unknown;
+    _syncActiveInclineRange();
     _log(
       'INFO',
       'Detected protocols: ${found.isEmpty ? 'None' : found.map((p) => p.shortName).join(', ')}; using ${activeProtocol.shortName}',
@@ -1401,7 +1515,11 @@ class TreadmillBleController extends ChangeNotifier {
       } else if (workoutRunner.hasActivePlan &&
           workoutRunner.currentSegment != null &&
           !workoutRunner.activePlan!.isSingleTimer) {
-        targetSpeedKmh = speedRange.clamp(workoutRunner.currentSegment!.speedKmh);
+        final seg = workoutRunner.currentSegment!;
+        targetSpeedKmh = speedRange.clamp(seg.speedKmh);
+        if (inclineRange.isSupported && seg.inclinePercent != null) {
+          targetInclinePercent = inclineRange.snap(seg.inclinePercent!);
+        }
       }
       _sessionStartedAt ??= DateTime.now();
       _sessionWorkoutName ??= workoutRunner.activePlan?.name ?? 'Free Walk';
@@ -1409,6 +1527,7 @@ class TreadmillBleController extends ChangeNotifier {
       telemetry = telemetry.copyWith(
         runState: TreadmillRunState.running,
         speedKmh: targetSpeedKmh,
+        inclinePercent: inclineRange.isSupported ? targetInclinePercent : 0.0,
       );
       _log('INFO', 'Demo: started at ${targetSpeedKmh.toStringAsFixed(1)} km/h');
       _startDemoTimer();
@@ -1431,16 +1550,19 @@ class TreadmillBleController extends ChangeNotifier {
         } else if (workoutRunner.hasActivePlan &&
             workoutRunner.currentSegment != null &&
             !workoutRunner.activePlan!.isSingleTimer) {
-          targetSpeedKmh =
-              (speedRange.clamp(workoutRunner.currentSegment!.speedKmh) * 10.0)
-                  .round() /
-              10.0;
+          final seg = workoutRunner.currentSegment!;
+          targetSpeedKmh = (speedRange.clamp(seg.speedKmh) * 10.0).round() / 10.0;
+          if (inclineRange.isSupported && seg.inclinePercent != null) {
+            targetInclinePercent = inclineRange.snap(seg.inclinePercent!);
+          }
         }
         final shouldResume = !wasSoftPaused &&
             telemetry.runState == TreadmillRunState.paused &&
             _fitShowSupportsPauseV11;
         _fitShowStartFallbackTimer?.cancel();
         final requestedSpeed = targetSpeedKmh;
+        final requestedIncline =
+            inclineRange.isSupported ? targetInclinePercent.round() : 0;
         _fitShowPendingTargetSpeedKmh = requestedSpeed;
         telemetry = telemetry.copyWith(runState: TreadmillRunState.starting);
         _notify();
@@ -1468,7 +1590,7 @@ class TreadmillBleController extends ChangeNotifier {
           await _write(
             FitShowProtocol.setTargetSpeedCommand(
               requestedSpeed,
-              incline: 0,
+              incline: requestedIncline,
               range: speedRange,
             ),
             service: FitShowProtocol.serviceUuid,
@@ -1555,6 +1677,19 @@ class TreadmillBleController extends ChangeNotifier {
       charUuid: FtmsProtocol.controlPointUuid,
       label: 'FTMS Speed ${targetSpeedKmh.toStringAsFixed(1)} km/h',
     );
+    if (inclineRange.isSupported && targetInclinePercent != 0) {
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      if (!isConnected || activeProtocol != TreadmillProtocol.ftms) return;
+      await _write(
+        FtmsProtocol.setTargetInclinationCommand(
+          targetInclinePercent,
+          range: inclineRange,
+        ),
+        service: FtmsProtocol.serviceUuid,
+        charUuid: FtmsProtocol.controlPointUuid,
+        label: 'FTMS Incline ${targetInclinePercent.toStringAsFixed(1)}%',
+      );
+    }
   }
 
   Future<void> pause() async {
@@ -1702,6 +1837,7 @@ class TreadmillBleController extends ChangeNotifier {
         workoutRunner.clear();
       }
       _pausedResumeSpeedKmh = null;
+      targetInclinePercent = 0.0;
       telemetry = const TreadmillTelemetry(runState: TreadmillRunState.idle);
       _log('INFO', 'Demo: stopped');
       _notify();
@@ -1721,6 +1857,7 @@ class TreadmillBleController extends ChangeNotifier {
     }
     _pausedResumeSpeedKmh = null;
     _fitShowPendingTargetSpeedKmh = null;
+    targetInclinePercent = 0.0;
     telemetry = const TreadmillTelemetry(runState: TreadmillRunState.stopping);
     _notify();
 
@@ -1777,7 +1914,9 @@ class TreadmillBleController extends ChangeNotifier {
         await _write(
           FitShowProtocol.setTargetSpeedCommand(
             targetSpeedKmh,
-            incline: telemetry.inclinePercent.round(),
+            incline: inclineRange.isSupported
+                ? targetInclinePercent.round()
+                : telemetry.inclinePercent.round(),
             range: speedRange,
           ),
           service: FitShowProtocol.serviceUuid,
@@ -1807,6 +1946,57 @@ class TreadmillBleController extends ChangeNotifier {
     final currentDisplay = speedUnit.toDisplay(targetSpeedKmh);
     final nextDisplay = (currentDisplay + deltaDisplay).clamp(0.0, 99.0);
     await setSpeed(speedUnit.toKmh(nextDisplay));
+  }
+
+  Future<void> setIncline(double percent, {bool sendToDevice = true}) async {
+    if (!inclineRange.isSupported) return;
+    targetInclinePercent = inclineRange.snap(percent);
+    if (isDemoMode) {
+      if (sendToDevice && telemetry.runState == TreadmillRunState.running) {
+        telemetry = telemetry.copyWith(inclinePercent: targetInclinePercent);
+      }
+      _notify();
+      return;
+    }
+    _notify();
+    if (!sendToDevice ||
+        !isConnected ||
+        telemetry.runState != TreadmillRunState.running) {
+      return;
+    }
+
+    switch (activeProtocol) {
+      case TreadmillProtocol.fitShow:
+        await _write(
+          FitShowProtocol.setTargetSpeedCommand(
+            targetSpeedKmh,
+            incline: targetInclinePercent.round(),
+            range: speedRange,
+          ),
+          service: FitShowProtocol.serviceUuid,
+          charUuid: FitShowProtocol.writeUuid,
+          label:
+              'FitShow Incline ${targetInclinePercent.round()}% (${targetSpeedKmh.toStringAsFixed(1)} km/h)',
+        );
+      case TreadmillProtocol.ftms:
+        await _write(
+          FtmsProtocol.setTargetInclinationCommand(
+            targetInclinePercent,
+            range: inclineRange,
+          ),
+          service: FtmsProtocol.serviceUuid,
+          charUuid: FtmsProtocol.controlPointUuid,
+          label: 'FTMS Incline ${targetInclinePercent.toStringAsFixed(1)}%',
+        );
+      case TreadmillProtocol.kingSmith:
+      case TreadmillProtocol.unknown:
+        break;
+    }
+  }
+
+  Future<void> adjustIncline(double delta) async {
+    if (!inclineRange.isSupported) return;
+    await setIncline(targetInclinePercent + delta);
   }
 
   Future<void> _write(
@@ -1881,7 +2071,9 @@ class TreadmillBleController extends ChangeNotifier {
     } else if (service == FtmsProtocol.serviceUuid &&
         charUuid == FtmsProtocol.featureUuid) {
       final desc = FtmsProtocol.decodeFeatures(data);
+      _ftmsSupportsInclineTarget = FtmsProtocol.supportsInclineTarget(data);
       readableCharacteristics[key] = desc;
+      _syncActiveInclineRange();
       _log('INFO', 'FTMS Features: $desc');
     } else if (service == FtmsProtocol.serviceUuid &&
         charUuid == FtmsProtocol.speedRangeUuid) {
@@ -1892,6 +2084,17 @@ class TreadmillBleController extends ChangeNotifier {
         _log(
           'INFO',
           'FTMS Speed Range: ${decoded.minKmh.toStringAsFixed(2)}–${decoded.maxKmh.toStringAsFixed(2)} km/h',
+        );
+      }
+    } else if (service == FtmsProtocol.serviceUuid &&
+        charUuid == FtmsProtocol.inclineRangeUuid) {
+      final decoded = FtmsProtocol.decodeSupportedInclineRange(data);
+      if (decoded != null) {
+        _ftmsInclineRange = decoded;
+        _syncActiveInclineRange();
+        _log(
+          'INFO',
+          'FTMS Incline Range: ${decoded.minPercent.toStringAsFixed(1)}–${decoded.maxPercent.toStringAsFixed(1)}% (step ${decoded.incrementPercent.toStringAsFixed(1)})',
         );
       }
     } else if (service == FtmsProtocol.serviceUuid &&
@@ -1966,6 +2169,14 @@ class TreadmillBleController extends ChangeNotifier {
         );
       } else if (info is FitShowInclineInfo) {
         _fitShowSupportsPauseV11 = info.supportsPauseV11;
+        _fitShowInclineRange = info.maxIncline > info.minIncline
+            ? InclineRange.safe(
+                minPercent: info.minIncline.toDouble(),
+                maxPercent: info.maxIncline.toDouble(),
+                incrementPercent: 1.0,
+              )
+            : InclineRange.unsupported;
+        _syncActiveInclineRange();
         _log(
           'INFO',
           'FitShow Incline: ${info.minIncline}–${info.maxIncline}, v1.1 Pause: ${info.supportsPauseV11}',
@@ -2021,6 +2232,15 @@ class TreadmillBleController extends ChangeNotifier {
       if (telemetry.speedKmh > _sessionMaxSpeedKmh) {
         _sessionMaxSpeedKmh = telemetry.speedKmh;
       }
+      if (telemetry.inclinePercent > _sessionMaxInclinePercent) {
+        _sessionMaxInclinePercent = telemetry.inclinePercent;
+      }
+      final deltaDist = telemetry.distanceMeters - _lastElevationDistanceMeters;
+      if (deltaDist > 0 && deltaDist < 50 && telemetry.inclinePercent > 0) {
+        _sessionElevationGainMeters +=
+            deltaDist * (telemetry.inclinePercent / 100.0);
+      }
+      _lastElevationDistanceMeters = telemetry.distanceMeters;
       _sessionSpeedSum += telemetry.speedKmh;
       _sessionSpeedSamples++;
     }
@@ -2061,6 +2281,11 @@ class TreadmillBleController extends ChangeNotifier {
     );
     buf.writeln(
       'Speed Range: ${speedRange.minKmh.toStringAsFixed(2)}–${speedRange.maxKmh.toStringAsFixed(2)} km/h (step ${speedRange.incrementKmh.toStringAsFixed(2)})',
+    );
+    buf.writeln(
+      inclineRange.isSupported
+          ? 'Incline Range: ${inclineRange.minPercent.toStringAsFixed(1)}–${inclineRange.maxPercent.toStringAsFixed(1)}% (step ${inclineRange.incrementPercent.toStringAsFixed(1)})'
+          : 'Incline Range: Unsupported (flat pad)',
     );
     buf.writeln('');
     buf.writeln('--- Device Info & Features ---');

@@ -119,6 +119,102 @@ class SpeedRange {
   int get hashCode => Object.hash(minKmh, maxKmh, incrementKmh);
 }
 
+class InclineRange {
+  const InclineRange({
+    required this.minPercent,
+    required this.maxPercent,
+    required this.incrementPercent,
+  });
+
+  static const InclineRange unsupported = InclineRange(
+    minPercent: 0,
+    maxPercent: 0,
+    incrementPercent: 1.0,
+  );
+
+  final double minPercent;
+  final double maxPercent;
+  final double incrementPercent;
+
+  bool get isSupported => maxPercent > minPercent;
+
+  factory InclineRange.safe({
+    required double minPercent,
+    required double maxPercent,
+    required double incrementPercent,
+  }) {
+    final safeMax = maxPercent < minPercent ? minPercent : maxPercent;
+    final safeInc = incrementPercent > 0 ? incrementPercent : 1.0;
+    return InclineRange(
+      minPercent: minPercent,
+      maxPercent: safeMax,
+      incrementPercent: safeInc,
+    );
+  }
+
+  double clamp(double percent) {
+    if (percent < minPercent) return minPercent;
+    if (percent > maxPercent) return maxPercent;
+    return percent;
+  }
+
+  double snap(double percent) {
+    final clamped = clamp(percent);
+    final steps = ((clamped - minPercent) / incrementPercent).round();
+    final snapped = minPercent + (steps * incrementPercent);
+    return (clamp(snapped) * 10.0).round() / 10.0;
+  }
+
+  List<double> get presets {
+    if (!isSupported) return const [];
+    const candidates = [-3.0, 0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 15.0];
+    final result = <double>[];
+    for (final c in candidates) {
+      if (c >= minPercent - 0.01 && c <= maxPercent + 0.01) {
+        final s = snap(c);
+        if (!result.any((v) => (v - s).abs() < 0.05)) {
+          result.add(s);
+        }
+      }
+    }
+    if (!result.any((v) => (v - maxPercent).abs() < 0.05) &&
+        (maxPercent - maxPercent.roundToDouble()).abs() < 0.05) {
+      result.add(snap(maxPercent));
+    }
+    result.sort();
+    if (result.length > 6) {
+      final keepZero = result.contains(0.0);
+      final trimmed = <double>[];
+      if (keepZero) trimmed.add(0.0);
+      final others = result.where((v) => v != 0.0).toList();
+      final step = (others.length / (keepZero ? 5 : 6)).ceil();
+      for (var i = 0; i < others.length && trimmed.length < 6; i += step) {
+        trimmed.add(others[i]);
+      }
+      if (!trimmed.contains(result.last)) {
+        if (trimmed.length >= 6) {
+          trimmed[trimmed.length - 1] = result.last;
+        } else {
+          trimmed.add(result.last);
+        }
+      }
+      trimmed.sort();
+      return trimmed;
+    }
+    return result;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is InclineRange &&
+      other.minPercent == minPercent &&
+      other.maxPercent == maxPercent &&
+      other.incrementPercent == incrementPercent;
+
+  @override
+  int get hashCode => Object.hash(minPercent, maxPercent, incrementPercent);
+}
+
 class TreadmillTelemetry {
   const TreadmillTelemetry({
     this.speedKmh = 0,

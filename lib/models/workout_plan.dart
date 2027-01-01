@@ -5,21 +5,27 @@ class WorkoutSegment {
     required this.label,
     required this.durationSeconds,
     required this.speedKmh,
+    this.inclinePercent,
   });
 
   final String label;
   final int durationSeconds;
   final double speedKmh;
+  final double? inclinePercent;
 
   WorkoutSegment copyWith({
     String? label,
     int? durationSeconds,
     double? speedKmh,
+    double? inclinePercent,
+    bool clearIncline = false,
   }) {
     return WorkoutSegment(
       label: label ?? this.label,
       durationSeconds: durationSeconds ?? this.durationSeconds,
       speedKmh: speedKmh ?? this.speedKmh,
+      inclinePercent:
+          clearIncline ? null : (inclinePercent ?? this.inclinePercent),
     );
   }
 
@@ -27,17 +33,20 @@ class WorkoutSegment {
         'label': label,
         'durationSeconds': durationSeconds,
         'speedKmh': speedKmh,
+        if (inclinePercent != null) 'inclinePercent': inclinePercent,
       };
 
   factory WorkoutSegment.fromJson(Map<String, dynamic> json) {
     final rawDur = (json['durationSeconds'] as num?)?.toInt() ?? 60;
     final rawSpeed = (json['speedKmh'] as num?)?.toDouble() ?? 2.0;
+    final rawIncline = (json['inclinePercent'] as num?)?.toDouble();
     return WorkoutSegment(
       label: (json['label'] as String?)?.trim().isNotEmpty == true
           ? (json['label'] as String).trim()
           : 'Interval',
       durationSeconds: rawDur < 5 ? 5 : rawDur,
       speedKmh: rawSpeed,
+      inclinePercent: rawIncline,
     );
   }
 }
@@ -155,6 +164,49 @@ class WorkoutPlan {
         WorkoutSegment(label: 'Brisk', durationSeconds: 600, speedKmh: 4.5),
         WorkoutSegment(label: 'Moderate', durationSeconds: 300, speedKmh: 3.0),
         WorkoutSegment(label: 'Cool-down', durationSeconds: 300, speedKmh: 2.0),
+      ],
+    ),
+    WorkoutPlan(
+      id: 'builtin_hill_climb_20',
+      name: '20 min Hill Climb',
+      isBuiltIn: true,
+      segments: [
+        WorkoutSegment(
+          label: 'Warm-up',
+          durationSeconds: 180,
+          speedKmh: 2.5,
+          inclinePercent: 0,
+        ),
+        WorkoutSegment(
+          label: 'Rolling Hill',
+          durationSeconds: 240,
+          speedKmh: 3.5,
+          inclinePercent: 3,
+        ),
+        WorkoutSegment(
+          label: 'Steep Climb',
+          durationSeconds: 240,
+          speedKmh: 3.2,
+          inclinePercent: 6,
+        ),
+        WorkoutSegment(
+          label: 'Summit Push',
+          durationSeconds: 180,
+          speedKmh: 3.0,
+          inclinePercent: 9,
+        ),
+        WorkoutSegment(
+          label: 'Descent',
+          durationSeconds: 180,
+          speedKmh: 3.5,
+          inclinePercent: 3,
+        ),
+        WorkoutSegment(
+          label: 'Cool-down',
+          durationSeconds: 180,
+          speedKmh: 2.0,
+          inclinePercent: 0,
+        ),
       ],
     ),
   ];

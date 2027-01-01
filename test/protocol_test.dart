@@ -454,5 +454,173 @@ void main() {
       expect(ble.visibleHistory, isEmpty);
       expect(ble.workoutHistory, isEmpty);
     });
+
+    test('simulates incline treadmill safely and hides controls when disabled', () async {
+      final ble = TreadmillBleController(enableBle: false);
+      addTearDown(ble.dispose);
+
+      await ble.enterDemoMode(
+        startRunning: false,
+        simulateIncline: true,
+        tickTimer: false,
+      );
+      expect(ble.inclineRange.isSupported, isTrue);
+      expect(ble.inclineRange.minPercent, 0);
+      expect(ble.inclineRange.maxPercent, 12);
+
+      // Safety invariant: setting incline from idle must NOT start belt
+      await ble.setIncline(6.2);
+      expect(ble.targetInclinePercent, closeTo(6.0, 0.001)); // snapped to 0.5
+      expect(ble.telemetry.runState, TreadmillRunState.idle);
+      expect(ble.telemetry.inclinePercent, 0);
+
+      // Start applies target incline; setSpeed preserves it
+      await ble.start();
+      expect(ble.telemetry.runState, TreadmillRunState.running);
+      expect(ble.telemetry.inclinePercent, closeTo(6.0, 0.001));
+
+      await ble.setSpeed(3.5);
+      expect(ble.telemetry.speedKmh, closeTo(3.5, 0.001));
+      expect(ble.telemetry.inclinePercent, closeTo(6.0, 0.001));
+
+      await ble.adjustIncline(1.5);
+      expect(ble.targetInclinePercent, closeTo(7.5, 0.001));
+      expect(ble.telemetry.inclinePercent, closeTo(7.5, 0.001));
+
+      // Disabling simulated incline hides it cleanly
+      ble.setDemoSimulateIncline(false);
+      expect(ble.inclineRange.isSupported, isFalse);
+      expect(ble.targetInclinePercent, 0);
+      expect(ble.telemetry.inclinePercent, 0);
+    });
+  });
+
+  group('Incline support', () {
+    test('InclineRange clamps, snaps, and selects neat presets', () {
+      expect(InclineRange.unsupported.isSupported, isFalse);
+      expect(InclineRange.unsupported.presets, isEmpty);
+
+      final range = InclineRange.safe(
+        minPercent: -3.0,
+        maxPercent: 15.0,
+        incrementPercent: 0.5,
+      );
+      expect(range.isSupported, isTrue);
+      expect(range.clamp(-5), -3.0);
+      expect(range.clamp(20), 15.0);
+      expect(range.snap(3.24), closeTo(3.0, 0.001));
+      expect(range.snap(3.26), closeTo(3.5, 0.001));
+      expect(range.presets, contains(0.0));
+      expect(range.presets, contains(15.0));
+      expect(range.presets.length, lessThanOrEqualTo(6));
+    });
+
+    test('FitShow encodes and decodes signed incline/decline bytes', () {
+      final posCmd = FitShowProtocol.setTargetSpeedCommand(3.0, incline: 8);
+      expect(posCmd[4], 8);
+
+      final negCmd = FitShowProtocol.setTargetSpeedCommand(3.0, incline: -3);
+      expect(negCmd[4], 0xFD); // signed int8 -3
+
+      final runningDecline = FitShowProtocol.wrapFrame(
+        [0x51, 0x03, 0x1E, 0xFD, 0x3C, 0x00, 0x32, 0x00, 0x0A, 0x00],
+      );
+      final decoded = FitShowProtocol.decodeFrame(
+        runningDecline,
+        const TreadmillTelemetry(),
+      );
+      expect(decoded!.inclinePercent, closeTo(-3.0, 0.001));
+    });
+
+    test('FTMS encodes target inclination and decodes 2AD5 & 2ACC target bit', () {
+      expect(
+        FtmsProtocol.setTargetInclinationCommand(5.5),
+        [0x03, 0x37, 0x00],
+      );
+      expect(
+        FtmsProtocol.setTargetInclinationCommand(0.0),
+        [0x03, 0x00, 0x00],
+      );
+      expect(
+        FtmsProtocol.setTargetInclinationCommand(-2.5),
+        [0x03, 0xE7, 0xFF],
+      );
+
+      // 2AD5: min=-2.0% (0xFFEC), max=15.0% (0x0096), inc=0.5% (0x0005)
+      final range = FtmsProtocol.decodeSupportedInclineRange(
+        [0xEC, 0xFF, 0x96, 0x00, 0x05, 0x00],
+      );
+      expect(range, isNotNull);
+      expect(range!.minPercent, closeTo(-2.0, 0.001));
+      expect(range.maxPercent, closeTo(15.0, 0.001));
+      expect(range.incrementPercent, closeTo(0.5, 0.001));
+      expect(FtmsProtocol.decodeSupportedInclineRange([0x01, 0x02]), isNull);
+
+      // 2ACC target bit 1 = InclineTarget
+      expect(
+        FtmsProtocol.supportsInclineTarget(
+          [0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00],
+        ),
+        isTrue,
+      );
+      expect(
+        FtmsProtocol.supportsInclineTarget(
+          [0x04, 0x16, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00],
+        ),
+        isFalse,
+      );
+    });
+
+    test('WorkoutSegment inclinePercent and history elevation round-trip', () {
+      const plan = WorkoutPlan(
+        id: 'hill_test',
+        name: 'Hill Test',
+        segments: [
+          WorkoutSegment(
+            label: 'Climb',
+            durationSeconds: 180,
+            speedKmh: 3.5,
+            inclinePercent: 6.0,
+          ),
+          WorkoutSegment(
+            label: 'Flat',
+            durationSeconds: 120,
+            speedKmh: 3.0,
+          ),
+        ],
+      );
+      final decodedPlan = WorkoutPlan.decodeList(WorkoutPlan.encodeList([plan]));
+      expect(decodedPlan.first.segments[0].inclinePercent, closeTo(6.0, 0.001));
+      expect(decodedPlan.first.segments[1].inclinePercent, isNull);
+
+      // Built-in Hill Climb plan exists
+      expect(
+        WorkoutPlan.builtInPlans.any((p) => p.id == 'builtin_hill_climb_20'),
+        isTrue,
+      );
+
+      final rec = WorkoutSessionRecord(
+        id: 'elev_1',
+        startedAt: DateTime(2027, 1, 1, 8, 0),
+        endedAt: DateTime(2027, 1, 1, 8, 20),
+        durationSeconds: 1200,
+        distanceMeters: 1000,
+        calories: 95,
+        avgSpeedKmh: 3.0,
+        maxSpeedKmh: 3.5,
+        workoutName: '20 min Hill Climb',
+        completedPlan: true,
+        elevationGainMeters: 48.5,
+        maxInclinePercent: 9.0,
+      );
+      final decodedRec =
+          WorkoutSessionRecord.decodeList(WorkoutSessionRecord.encodeList([rec]));
+      expect(decodedRec.first.elevationGainMeters, closeTo(48.5, 0.001));
+      expect(decodedRec.first.maxInclinePercent, closeTo(9.0, 0.001));
+
+      final csv = WorkoutSessionRecord.toCsv(decodedRec);
+      expect(csv, contains('elevation_gain_m,max_incline_percent'));
+      expect(csv, contains('48.5,9.0'));
+    });
   });
 }

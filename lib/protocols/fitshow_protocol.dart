@@ -76,7 +76,7 @@ class FitShowProtocol {
   }) {
     final clamped = range.clamp(kmh);
     final speedByte = (clamped * 10.0).round().clamp(0, 255);
-    final inclineByte = incline.clamp(0, 255);
+    final inclineByte = incline.clamp(-128, 127) & 0xFF;
     return wrapFrame([0x53, 0x02, speedByte, inclineByte]);
   }
 
@@ -183,9 +183,10 @@ class FitShowProtocol {
     final elapsed = (bytes[5] & 0xFF) | ((bytes[6] & 0xFF) << 8);
     final distance = (bytes[7] & 0xFF) | ((bytes[8] & 0xFF) << 8);
     final calories = (bytes[9] & 0xFF) | ((bytes[10] & 0xFF) << 8);
+    final rawIncline = bytes[4] > 127 ? bytes[4] - 256 : bytes[4];
     return telemetry.copyWith(
       speedKmh: bytes[3] / 10.0,
-      inclinePercent: bytes[4].toDouble(),
+      inclinePercent: rawIncline.toDouble(),
       elapsedSeconds: elapsed,
       distanceMeters: distance.toDouble(),
       calories: calories,

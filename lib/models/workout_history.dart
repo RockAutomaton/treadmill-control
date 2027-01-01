@@ -12,6 +12,8 @@ class WorkoutSessionRecord {
     required this.maxSpeedKmh,
     required this.workoutName,
     this.completedPlan = false,
+    this.elevationGainMeters = 0,
+    this.maxInclinePercent = 0,
   });
 
   final String id;
@@ -24,6 +26,8 @@ class WorkoutSessionRecord {
   final double maxSpeedKmh;
   final String workoutName;
   final bool completedPlan;
+  final double elevationGainMeters;
+  final double maxInclinePercent;
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -36,6 +40,8 @@ class WorkoutSessionRecord {
         'maxSpeedKmh': maxSpeedKmh,
         'workoutName': workoutName,
         'completedPlan': completedPlan,
+        'elevationGainMeters': elevationGainMeters,
+        'maxInclinePercent': maxInclinePercent,
       };
 
   factory WorkoutSessionRecord.fromJson(Map<String, dynamic> json) {
@@ -55,6 +61,9 @@ class WorkoutSessionRecord {
           ? (json['workoutName'] as String).trim()
           : 'Free Walk',
       completedPlan: (json['completedPlan'] as bool?) ?? false,
+      elevationGainMeters:
+          (json['elevationGainMeters'] as num?)?.toDouble() ?? 0,
+      maxInclinePercent: (json['maxInclinePercent'] as num?)?.toDouble() ?? 0,
     );
   }
 
@@ -64,7 +73,7 @@ class WorkoutSessionRecord {
   static String toCsv(List<WorkoutSessionRecord> records) {
     final buf = StringBuffer();
     buf.writeln(
-      'started_at,ended_at,workout_name,duration_seconds,distance_km,avg_speed_kmh,max_speed_kmh,calories,completed_plan',
+      'started_at,ended_at,workout_name,duration_seconds,distance_km,avg_speed_kmh,max_speed_kmh,calories,completed_plan,elevation_gain_m,max_incline_percent',
     );
     for (final r in records) {
       final escapedName = '"${r.workoutName.replaceAll('"', '""')}"';
@@ -79,6 +88,8 @@ class WorkoutSessionRecord {
           r.maxSpeedKmh.toStringAsFixed(2),
           r.calories,
           r.completedPlan,
+          r.elevationGainMeters.toStringAsFixed(1),
+          r.maxInclinePercent.toStringAsFixed(1),
         ].join(','),
       );
     }
