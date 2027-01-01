@@ -91,6 +91,7 @@ class TreadmillBleController extends ChangeNotifier {
   SharedPreferences? _prefs;
   Timer? _pollTimer;
   Timer? _fitShowStartFallbackTimer;
+  Timer? _fitShowPauseFallbackTimer;
   Timer? _ftmsStartFallbackTimer;
   Timer? _reconnectTimer;
   Timer? _idleReleaseTimer;
@@ -102,6 +103,10 @@ class TreadmillBleController extends ChangeNotifier {
   bool _ftmsControlGranted = false;
   bool _pendingFtmsStart = false;
   bool _fitShowSupportsPauseV11 = false;
+  bool _fitShowSoftPaused = false;
+  bool _fitShowHardwarePauseUnsupported = false;
+  int _fitShowPauseStage = 0; // 0=none, 1=tried 0x06, 2=tried 0x0A
+  double? _pausedResumeSpeedKmh;
   double? _fitShowPendingTargetSpeedKmh;
   bool _disposed = false;
   int _activationGeneration = 0;
@@ -546,6 +551,8 @@ class TreadmillBleController extends ChangeNotifier {
     _pollTimer = null;
     _fitShowStartFallbackTimer?.cancel();
     _fitShowStartFallbackTimer = null;
+    _fitShowPauseFallbackTimer?.cancel();
+    _fitShowPauseFallbackTimer = null;
     _ftmsStartFallbackTimer?.cancel();
     _ftmsStartFallbackTimer = null;
     _idleReleaseTimer?.cancel();
@@ -652,6 +659,10 @@ class TreadmillBleController extends ChangeNotifier {
     _ftmsControlGranted = false;
     _pendingFtmsStart = false;
     _fitShowSupportsPauseV11 = false;
+    _fitShowSoftPaused = false;
+    _fitShowHardwarePauseUnsupported = false;
+    _fitShowPauseStage = 0;
+    _pausedResumeSpeedKmh = null;
     _fitShowPendingTargetSpeedKmh = null;
     _notify();
   }
@@ -661,6 +672,8 @@ class TreadmillBleController extends ChangeNotifier {
     _pollTimer = null;
     _fitShowStartFallbackTimer?.cancel();
     _fitShowStartFallbackTimer = null;
+    _fitShowPauseFallbackTimer?.cancel();
+    _fitShowPauseFallbackTimer = null;
     _ftmsStartFallbackTimer?.cancel();
     _ftmsStartFallbackTimer = null;
     _reconnectTimer?.cancel();
@@ -684,6 +697,10 @@ class TreadmillBleController extends ChangeNotifier {
     _ftmsControlGranted = false;
     _pendingFtmsStart = false;
     _fitShowSupportsPauseV11 = false;
+    _fitShowSoftPaused = false;
+    _fitShowHardwarePauseUnsupported = false;
+    _fitShowPauseStage = 0;
+    _pausedResumeSpeedKmh = null;
     _fitShowPendingTargetSpeedKmh = null;
     activeProtocol = proto;
     _log('INFO', 'Switched active protocol to ${proto.displayName}');
@@ -844,9 +861,18 @@ class TreadmillBleController extends ChangeNotifier {
 
     switch (activeProtocol) {
       case TreadmillProtocol.fitShow:
-        final shouldResume =
+        _fitShowPauseFallbackTimer?.cancel();
+        _fitShowPauseFallbackTimer = null;
+        _fitShowPauseStage = 0;
+        final wasSoftPaused = _fitShowSoftPaused;
+        _fitShowSoftPaused = false;
+        if (wasSoftPaused && _pausedResumeSpeedKmh != null) {
+          targetSpeedKmh = speedRange.clamp(_pausedResumeSpeedKmh!);
+          _pausedResumeSpeedKmh = null;
+        }
+        final shouldResume = !wasSoftPaused &&
             telemetry.runState == TreadmillRunState.paused &&
-                _fitShowSupportsPauseV11;
+            _fitShowSupportsPauseV11;
         _fitShowStartFallbackTimer?.cancel();
         final requestedSpeed = targetSpeedKmh;
         _fitShowPendingTargetSpeedKmh = requestedSpeed;
@@ -968,19 +994,49 @@ class TreadmillBleController extends ChangeNotifier {
   Future<void> pause() async {
     if (!isConnected) return;
     _fitShowStartFallbackTimer?.cancel();
+    _fitShowPauseFallbackTimer?.cancel();
+    _fitShowPauseFallbackTimer = null;
     _fitShowPendingTargetSpeedKmh = null;
-    telemetry = telemetry.copyWith(runState: TreadmillRunState.paused);
-    _notify();
 
     switch (activeProtocol) {
       case TreadmillProtocol.fitShow:
-        await _write(
-          FitShowProtocol.pauseCommand(supportsV11: _fitShowSupportsPauseV11),
-          service: FitShowProtocol.serviceUuid,
-          charUuid: FitShowProtocol.writeUuid,
-          label: 'FitShow Pause',
-        );
+        _pausedResumeSpeedKmh = telemetry.speedKmh >= speedRange.minKmh
+            ? telemetry.speedKmh
+            : targetSpeedKmh;
+        if (_fitShowHardwarePauseUnsupported) {
+          await _triggerFitShowSoftPause();
+          return;
+        }
+        telemetry = telemetry.copyWith(runState: TreadmillRunState.paused);
+        _notify();
+        if (_fitShowSupportsPauseV11) {
+          _fitShowPauseStage = 2;
+          await _write(
+            FitShowProtocol.pauseCommand(supportsV11: true),
+            service: FitShowProtocol.serviceUuid,
+            charUuid: FitShowProtocol.writeUuid,
+            label: 'FitShow Pause (v1.1)',
+          );
+          _fitShowPauseFallbackTimer = Timer(
+            const Duration(milliseconds: 600),
+            _advanceFitShowPauseFallback,
+          );
+        } else {
+          _fitShowPauseStage = 1;
+          await _write(
+            FitShowProtocol.pauseCommand(supportsV11: false),
+            service: FitShowProtocol.serviceUuid,
+            charUuid: FitShowProtocol.writeUuid,
+            label: 'FitShow Pause (0x06)',
+          );
+          _fitShowPauseFallbackTimer = Timer(
+            const Duration(milliseconds: 450),
+            _advanceFitShowPauseFallback,
+          );
+        }
       case TreadmillProtocol.ftms:
+        telemetry = telemetry.copyWith(runState: TreadmillRunState.paused);
+        _notify();
         await _write(
           FtmsProtocol.pauseCommand(),
           service: FtmsProtocol.serviceUuid,
@@ -988,6 +1044,8 @@ class TreadmillBleController extends ChangeNotifier {
           label: 'FTMS Pause',
         );
       case TreadmillProtocol.kingSmith:
+        telemetry = telemetry.copyWith(runState: TreadmillRunState.paused);
+        _notify();
         await _write(
           KingSmithProtocol.stopCommand(),
           service: KingSmithProtocol.serviceUuid,
@@ -999,11 +1057,59 @@ class TreadmillBleController extends ChangeNotifier {
     }
   }
 
+  void _advanceFitShowPauseFallback() {
+    if (!isConnected ||
+        activeProtocol != TreadmillProtocol.fitShow ||
+        _fitShowPauseStage == 0) {
+      return;
+    }
+    if (_fitShowPauseStage == 1) {
+      _fitShowPauseStage = 2;
+      _log('INFO', 'FitShow Pause (0x06) ignored; trying v1.1 Pause (0x0A)');
+      unawaited(_write(
+        FitShowProtocol.pauseCommand(supportsV11: true),
+        service: FitShowProtocol.serviceUuid,
+        charUuid: FitShowProtocol.writeUuid,
+        label: 'FitShow Pause Fallback (0x0A)',
+      ));
+      _fitShowPauseFallbackTimer = Timer(
+        const Duration(milliseconds: 550),
+        _advanceFitShowPauseFallback,
+      );
+    } else {
+      _fitShowPauseStage = 0;
+      _fitShowHardwarePauseUnsupported = true;
+      _log(
+        'INFO',
+        'FitShow hardware Pause unsupported; falling back to Stop (Resume will restore speed)',
+      );
+      unawaited(_triggerFitShowSoftPause());
+    }
+  }
+
+  Future<void> _triggerFitShowSoftPause() async {
+    _fitShowSoftPaused = true;
+    telemetry = telemetry.copyWith(runState: TreadmillRunState.paused);
+    _log('INFO', 'FitShow Pause (soft-pause via Stop)');
+    _notify();
+    await _write(
+      FitShowProtocol.stopCommand(),
+      service: FitShowProtocol.serviceUuid,
+      charUuid: FitShowProtocol.writeUuid,
+      label: 'FitShow Soft-Pause Stop',
+    );
+  }
+
   Future<void> stop() async {
     if (!isConnected) return;
     _pendingFtmsStart = false;
     _ftmsStartFallbackTimer?.cancel();
     _fitShowStartFallbackTimer?.cancel();
+    _fitShowPauseFallbackTimer?.cancel();
+    _fitShowPauseFallbackTimer = null;
+    _fitShowPauseStage = 0;
+    _fitShowSoftPaused = false;
+    _pausedResumeSpeedKmh = null;
     _fitShowPendingTargetSpeedKmh = null;
     telemetry = telemetry.copyWith(runState: TreadmillRunState.stopping);
     _notify();
@@ -1205,6 +1311,33 @@ class TreadmillBleController extends ChangeNotifier {
       }
     } else if (service == FitShowProtocol.serviceUuid &&
         charUuid == FitShowProtocol.notifyUuid) {
+      // Handle FitShow 0x53 control acknowledgements / rejections immediately
+      if (data.length == 4 &&
+          data[0] == 0x02 &&
+          data[1] == 0x53 &&
+          data[2] == 0x53 &&
+          data[3] == 0x03 &&
+          _fitShowPauseStage > 0) {
+        _fitShowPauseFallbackTimer?.cancel();
+        _fitShowPauseFallbackTimer = null;
+        _advanceFitShowPauseFallback();
+        return;
+      }
+      if (data.length >= 5 &&
+          data[0] == 0x02 &&
+          data[1] == 0x53 &&
+          (data[2] == 0x06 || data[2] == 0x0A) &&
+          _fitShowPauseStage > 0) {
+        _fitShowPauseFallbackTimer?.cancel();
+        _fitShowPauseFallbackTimer = null;
+        _fitShowPauseStage = 0;
+        if (data[2] == 0x0A) {
+          _fitShowSupportsPauseV11 = true;
+        }
+        _notify();
+        return;
+      }
+
       final info = FitShowProtocol.decodeInfoFrame(data);
       if (info is FitShowSpeedRangeInfo) {
         speedRange = info.range;
@@ -1222,7 +1355,27 @@ class TreadmillBleController extends ChangeNotifier {
       } else {
         final updated = FitShowProtocol.decodeFrame(data, telemetry);
         if (updated != null) {
-          telemetry = updated;
+          if (updated.runState == TreadmillRunState.paused) {
+            _fitShowPauseFallbackTimer?.cancel();
+            _fitShowPauseFallbackTimer = null;
+            _fitShowPauseStage = 0;
+            telemetry = updated;
+          } else if (_fitShowSoftPaused &&
+              (updated.runState == TreadmillRunState.idle ||
+                  updated.runState == TreadmillRunState.stopping)) {
+            telemetry = updated.copyWith(
+              runState: TreadmillRunState.paused,
+              speedKmh: 0,
+            );
+          } else if (_fitShowSoftPaused &&
+              updated.runState == TreadmillRunState.running) {
+            _fitShowSoftPaused = false;
+            _pausedResumeSpeedKmh = null;
+            telemetry = updated;
+          } else {
+            telemetry = updated;
+          }
+
           if (telemetry.runState == TreadmillRunState.running) {
             _fitShowStartFallbackTimer?.cancel();
             final pending = _fitShowPendingTargetSpeedKmh;
