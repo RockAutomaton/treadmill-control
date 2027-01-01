@@ -5,6 +5,7 @@ import 'package:treadmill_control/models/treadmill_types.dart';
 import 'package:treadmill_control/models/workout_history.dart';
 import 'package:treadmill_control/screens/history_view.dart';
 import 'package:treadmill_control/screens/home_screen.dart';
+import 'package:treadmill_control/screens/settings_sheet.dart';
 import 'package:treadmill_control/screens/workout_editor_dialog.dart';
 import 'package:treadmill_control/services/treadmill_ble_controller.dart';
 
@@ -87,6 +88,97 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
     expect(ble.telemetry.runState, TreadmillRunState.stopping);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('Keyboard shortcuts are disabled on mobile and hidden in Settings', (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final ble = TreadmillBleController(enableBle: false);
+    addTearDown(ble.dispose);
+    ble.seedPreviewState(
+      protocol: TreadmillProtocol.ftms,
+      protocols: const [TreadmillProtocol.ftms],
+      previewSpeedRange: const SpeedRange(minKmh: 1.0, maxKmh: 6.0, incrementKmh: 0.1),
+      previewTelemetry: const TreadmillTelemetry(
+        runState: TreadmillRunState.running,
+        speedKmh: 3.0,
+      ),
+      targetSpeed: 3.0,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(home: HomeScreen(controller: ble)),
+    );
+    await tester.pump();
+
+    expect(find.byType(CallbackShortcuts), findsNothing);
+    // ArrowUp, Space, and Escape must not trigger app keyboard shortcuts on mobile.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    expect(ble.targetSpeedKmh, closeTo(3.0, 0.001));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(ble.telemetry.runState, TreadmillRunState.running);
+
+    await tester.pumpWidget(
+      MaterialApp(home: SettingsScreen(controller: ble)),
+    );
+    await tester.pump();
+
+    expect(find.text('Keyboard Shortcuts'), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Settings shows Keyboard Shortcuts on desktop', (tester) async {
+    final ble = TreadmillBleController(enableBle: false);
+    addTearDown(ble.dispose);
+    await tester.pumpWidget(
+      MaterialApp(home: SettingsScreen(controller: ble)),
+    );
+    await tester.pump();
+
+    expect(find.text('Keyboard Shortcuts'), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('Rename device button updates displayed name via dialog', (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final ble = TreadmillBleController(enableBle: false);
+    addTearDown(ble.dispose);
+    ble.seedPreviewState(
+      deviceId: 'dev_123',
+      deviceName: 'FS-C3FD07',
+      protocol: TreadmillProtocol.fitShow,
+      protocols: const [TreadmillProtocol.fitShow],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(home: HomeScreen(controller: ble)),
+    );
+    await tester.pump();
+
+    expect(find.text('FS-C3FD07'), findsOneWidget);
+    await tester.tap(find.byTooltip('Rename device'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), 'Desk Pad');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect(ble.connectedDeviceName, 'FS-C3FD07');
+    expect(ble.connectedDisplayName, 'Desk Pad');
+    expect(find.text('Desk Pad'), findsOneWidget);
   });
 
   testWidgets('HistoryView delete shows Undo SnackBar and restores walk', (tester) async {

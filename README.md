@@ -53,7 +53,7 @@ Have a treadmill that doesn't work yet? Open **Settings & Diagnostics → Record
 
 ## Features
 
-- **Multi-protocol BLE engine** across 6 protocol families with automatic detection, live protocol switching, and **per-device quirk profiles** (`mph` console scaling, force soft-pause, disable incline)
+- **Multi-protocol BLE engine** across 6 protocol families with automatic detection, live protocol switching, **per-device custom names**, and **per-device quirk profiles** (`mph` console scaling, force soft-pause, disable incline)
 - **Daily goals & streaks** — circular daily walk goal ring with current & best streak tracking right on the History tab
 - **macOS menu bar mini-controller** — live speed/time in the menu bar with Start/Pause/Stop and `±0.1 / ±0.5` speed controls while working
 - **Record Remote (15s)** — one-tap raw BLE packet capture for onboarding new treadmill models from their physical remote
@@ -64,7 +64,7 @@ Have a treadmill that doesn't work yet? Open **Settings & Diagnostics → Record
 - **Workout history, export & backup** — automatically saves walks of 10+ seconds locally with a 7-day activity bar chart, all-time summary, file export/share to **CSV**, **JSON backup & restore** (with duplicate detection), and **TCX** (for Strava, Garmin Connect & fitness apps), plus single-walk `.tcx` sharing
 - **Safety-first controls** — speed sliders, presets, and selecting a timer never start the belt from idle; Stop is always available while connected; safe confirmation dialog when disconnecting an active belt
 - **Resilient disconnects** — exponential-backoff auto-reconnect preserving live stats, 5s RX heartbeat watchdog, live speed sync when joining a running belt, and optional idle/background BLE release for quick Mac ↔ phone switching
-- **Keyboard shortcuts** (desktop / keyboard tablets) — `Space` (Start/Pause), `Esc` (Stop), `↑` / `↓` (Speed)
+- **Keyboard shortcuts** (desktop) — `Space` (Start/Pause), `Esc` (Stop), `↑` / `↓` (Speed), `Shift + ↑/↓` (Incline)
 - **Built-in BLE Inspector & Log** — hidden by default; toggle **Show BLE Diagnostics** in Settings to inspect GATT services, view raw hex logs, record remote packets, or copy diagnostics to clipboard
 
 ## Build & Run

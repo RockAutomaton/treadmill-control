@@ -995,6 +995,7 @@ void main() {
     test('DeviceProfile round-trips JSON map', () {
       const profile = DeviceProfile(
         deviceId: 'dev_1',
+        customName: 'Office Walking Pad',
         preferredProtocol: TreadmillProtocol.sole,
         hardwareReportsMph: true,
         forceSoftPause: true,
@@ -1003,11 +1004,41 @@ void main() {
       );
       final encoded = DeviceProfile.encodeMap({'dev_1': profile});
       final decoded = DeviceProfile.decodeMap(encoded);
+      expect(decoded['dev_1']?.customName, 'Office Walking Pad');
       expect(decoded['dev_1']?.preferredProtocol, TreadmillProtocol.sole);
       expect(decoded['dev_1']?.hardwareReportsMph, isTrue);
       expect(decoded['dev_1']?.forceSoftPause, isTrue);
       expect(decoded['dev_1']?.customMaxSpeedKmh, closeTo(10.0, 0.001));
       expect(decoded['dev_1']?.disableIncline, isTrue);
+
+      final cleared = profile.copyWith(clearCustomName: true);
+      expect(cleared.customName, isNull);
+    });
+
+    test('renameDevice stores custom nickname while preserving raw BLE name', () {
+      final ble = TreadmillBleController(enableBle: false);
+      addTearDown(ble.dispose);
+      ble.seedPreviewState(
+        deviceId: 'dev_fs_1',
+        deviceName: 'FS-C3FD07',
+      );
+
+      expect(ble.connectedDisplayName, 'FS-C3FD07');
+      expect(ble.savedDisplayName, 'FS-C3FD07');
+      expect(ble.displayNameForDevice('dev_fs_1', 'FS-C3FD07'), 'FS-C3FD07');
+
+      ble.renameDevice('dev_fs_1', '  Living Room Pad  ');
+      expect(ble.connectedDeviceName, 'FS-C3FD07'); // raw BLE name preserved
+      expect(ble.connectedDisplayName, 'Living Room Pad');
+      expect(ble.savedDisplayName, 'Living Room Pad');
+      expect(ble.displayNameForDevice('dev_fs_1', 'FS-C3FD07'), 'Living Room Pad');
+      expect(ble.buildDiagnosticsReport(), contains('Living Room Pad (FS-C3FD07)'));
+
+      // Blank string resets back to default BLE name
+      ble.renameDevice('dev_fs_1', '   ');
+      expect(ble.connectedDisplayName, 'FS-C3FD07');
+      expect(ble.savedDisplayName, 'FS-C3FD07');
+      expect(ble.deviceProfiles.containsKey('dev_fs_1'), isFalse);
     });
 
     test('DailyGoalProgress computes today ring and streaks', () {

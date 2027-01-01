@@ -184,64 +184,12 @@ class _HomeScreenState extends State<HomeScreen> {
       listenable: ble,
       builder: (context, _) {
         final step = _fineStep ? 0.1 : 0.5;
-        return CallbackShortcuts(
-          bindings: {
-            const SingleActivator(LogicalKeyboardKey.escape): () {
-              if (ble.isConnected) _triggerStop();
-            },
-            const SingleActivator(LogicalKeyboardKey.space): () {
-              if (_selectedTab != 0) return;
-              if (!ble.isConnected ||
-                  ble.activeProtocol == TreadmillProtocol.unknown) {
-                return;
-              }
-              if (ble.telemetry.runState == TreadmillRunState.running) {
-                _triggerPause();
-              } else if (ble.telemetry.runState != TreadmillRunState.starting) {
-                _triggerStart();
-              }
-            },
-            const SingleActivator(LogicalKeyboardKey.arrowUp): () {
-              if (_selectedTab != 0) return;
-              if (ble.isConnected) _triggerAdjustSpeed(step);
-            },
-            const SingleActivator(LogicalKeyboardKey.arrowDown): () {
-              if (_selectedTab != 0) return;
-              if (ble.isConnected) _triggerAdjustSpeed(-step);
-            },
-            const SingleActivator(LogicalKeyboardKey.arrowUp, shift: true): () {
-              if (_selectedTab != 0) return;
-              if (ble.isConnected && ble.inclineRange.isSupported) {
-                HapticFeedback.selectionClick();
-                ble.adjustIncline(ble.inclineRange.incrementPercent);
-              }
-            },
-            const SingleActivator(LogicalKeyboardKey.arrowDown, shift: true): () {
-              if (_selectedTab != 0) return;
-              if (ble.isConnected && ble.inclineRange.isSupported) {
-                HapticFeedback.selectionClick();
-                ble.adjustIncline(-ble.inclineRange.incrementPercent);
-              }
-            },
-            const SingleActivator(LogicalKeyboardKey.bracketRight): () {
-              if (_selectedTab != 0) return;
-              if (ble.isConnected && ble.inclineRange.isSupported) {
-                HapticFeedback.selectionClick();
-                ble.adjustIncline(ble.inclineRange.incrementPercent);
-              }
-            },
-            const SingleActivator(LogicalKeyboardKey.bracketLeft): () {
-              if (_selectedTab != 0) return;
-              if (ble.isConnected && ble.inclineRange.isSupported) {
-                HapticFeedback.selectionClick();
-                ble.adjustIncline(-ble.inclineRange.incrementPercent);
-              }
-            },
-          },
-          child: Focus(
-            autofocus: true,
-            child: LayoutBuilder(
-              builder: (context, constraints) {
+        final platform = Theme.of(context).platform;
+        final isDesktop = platform == TargetPlatform.macOS ||
+            platform == TargetPlatform.windows ||
+            platform == TargetPlatform.linux;
+        final content = LayoutBuilder(
+          builder: (context, constraints) {
                 final isWide = constraints.maxWidth >= 720;
                 return Scaffold(
                   appBar: AppBar(
@@ -352,7 +300,65 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 );
               },
-            ),
+            );
+        if (!isDesktop) return content;
+        return CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.escape): () {
+              if (ble.isConnected) _triggerStop();
+            },
+            const SingleActivator(LogicalKeyboardKey.space): () {
+              if (_selectedTab != 0) return;
+              if (!ble.isConnected ||
+                  ble.activeProtocol == TreadmillProtocol.unknown) {
+                return;
+              }
+              if (ble.telemetry.runState == TreadmillRunState.running) {
+                _triggerPause();
+              } else if (ble.telemetry.runState != TreadmillRunState.starting) {
+                _triggerStart();
+              }
+            },
+            const SingleActivator(LogicalKeyboardKey.arrowUp): () {
+              if (_selectedTab != 0) return;
+              if (ble.isConnected) _triggerAdjustSpeed(step);
+            },
+            const SingleActivator(LogicalKeyboardKey.arrowDown): () {
+              if (_selectedTab != 0) return;
+              if (ble.isConnected) _triggerAdjustSpeed(-step);
+            },
+            const SingleActivator(LogicalKeyboardKey.arrowUp, shift: true): () {
+              if (_selectedTab != 0) return;
+              if (ble.isConnected && ble.inclineRange.isSupported) {
+                HapticFeedback.selectionClick();
+                ble.adjustIncline(ble.inclineRange.incrementPercent);
+              }
+            },
+            const SingleActivator(LogicalKeyboardKey.arrowDown, shift: true): () {
+              if (_selectedTab != 0) return;
+              if (ble.isConnected && ble.inclineRange.isSupported) {
+                HapticFeedback.selectionClick();
+                ble.adjustIncline(-ble.inclineRange.incrementPercent);
+              }
+            },
+            const SingleActivator(LogicalKeyboardKey.bracketRight): () {
+              if (_selectedTab != 0) return;
+              if (ble.isConnected && ble.inclineRange.isSupported) {
+                HapticFeedback.selectionClick();
+                ble.adjustIncline(ble.inclineRange.incrementPercent);
+              }
+            },
+            const SingleActivator(LogicalKeyboardKey.bracketLeft): () {
+              if (_selectedTab != 0) return;
+              if (ble.isConnected && ble.inclineRange.isSupported) {
+                HapticFeedback.selectionClick();
+                ble.adjustIncline(-ble.inclineRange.incrementPercent);
+              }
+            },
+          },
+          child: Focus(
+            autofocus: true,
+            child: content,
           ),
         );
       },
@@ -484,9 +490,9 @@ class _HomeScreenState extends State<HomeScreen> {
             Expanded(
               child: Text(
                 ble.isConnected
-                    ? (ble.connectedDeviceName ?? 'Treadmill')
+                    ? (ble.connectedDisplayName ?? 'Treadmill')
                     : (ble.isConnecting
-                        ? 'Connecting to ${ble.connectedDeviceName ?? '...'}'
+                        ? 'Connecting to ${ble.connectedDisplayName ?? '...'}'
                         : (ble.isReconnecting
                             ? 'Reconnecting...'
                             : 'Bluetooth: ${ble.adapterStateLabel}')),
@@ -496,6 +502,18 @@ class _HomeScreenState extends State<HomeScreen> {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
+            if (ble.isConnected && ble.activeDeviceId != null)
+              IconButton(
+                icon: const Icon(Icons.edit_outlined, size: 18),
+                tooltip: 'Rename device',
+                visualDensity: VisualDensity.compact,
+                onPressed: () => showRenameDeviceDialog(
+                  context,
+                  controller: ble,
+                  deviceId: ble.activeDeviceId!,
+                  defaultName: ble.connectedDeviceName ?? 'Treadmill',
+                ),
+              ),
             if (ble.isConnecting) ...[
               const SizedBox(
                 width: 16,
@@ -909,7 +927,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             color: cs.onSurfaceVariant,
                           ),
                     ),
-                    if (ble.savedDeviceName != null) ...[
+                    if (ble.savedDisplayName != null) ...[
                       const SizedBox(height: 10),
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -921,7 +939,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
-                          'Last paired: ${ble.savedDeviceName}',
+                          'Last paired: ${ble.savedDisplayName}',
                           style: Theme.of(context).textTheme.labelSmall?.copyWith(
                                 color: cs.onSurfaceVariant,
                                 fontWeight: FontWeight.w600,
@@ -951,85 +969,97 @@ class _HomeScreenState extends State<HomeScreen> {
               )
             else
               ...devices.map(
-                (device) => Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: ListTile(
-                      leading: Icon(
-                        device.isLikelyTreadmill
-                            ? Icons.directions_walk_rounded
-                            : Icons.bluetooth_rounded,
-                        color: device.isLikelyTreadmill
-                            ? cs.primary
-                            : cs.onSurfaceVariant,
+                (device) {
+                  final displayName =
+                      ble.displayNameForDevice(device.id, device.name);
+                  final isRenamed = displayName != device.name;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(14),
                       ),
-                      title: Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              device.name,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontWeight: FontWeight.w600),
-                            ),
-                          ),
-                          if (device.isLikelyTreadmill) ...[
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: cs.primaryContainer,
-                                borderRadius: BorderRadius.circular(6),
-                              ),
+                      child: ListTile(
+                        onLongPress: () => showRenameDeviceDialog(
+                          context,
+                          controller: ble,
+                          deviceId: device.id,
+                          defaultName: device.name,
+                        ),
+                        leading: Icon(
+                          device.isLikelyTreadmill
+                              ? Icons.directions_walk_rounded
+                              : Icons.bluetooth_rounded,
+                          color: device.isLikelyTreadmill
+                              ? cs.primary
+                              : cs.onSurfaceVariant,
+                        ),
+                        title: Row(
+                          children: [
+                            Flexible(
                               child: Text(
-                                'Likely',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  color: cs.onPrimaryContainer,
-                                  fontWeight: FontWeight.w600,
+                                displayName,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            if (device.isLikelyTreadmill) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: cs.primaryContainer,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  'Likely',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    color: cs.onPrimaryContainer,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        subtitle: Row(
+                          children: [
+                            _signalBars(
+                              device.rssi,
+                              cs.primary,
+                              cs.outline.withValues(alpha: 0.3),
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                [
+                                  if (isRenamed) device.name,
+                                  '${device.rssi} dBm',
+                                  if (device.advertisedServices.isNotEmpty)
+                                    device.advertisedServices.join(', '),
+                                ].join(' • '),
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontFeatures: [FontFeature.tabularFigures()],
                                 ),
                               ),
                             ),
                           ],
-                        ],
-                      ),
-                      subtitle: Row(
-                        children: [
-                          _signalBars(
-                            device.rssi,
-                            cs.primary,
-                            cs.outline.withValues(alpha: 0.3),
-                          ),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              [
-                                '${device.rssi} dBm',
-                                if (device.advertisedServices.isNotEmpty)
-                                  device.advertisedServices.join(', '),
-                              ].join(' • '),
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                fontFeatures: [FontFeature.tabularFigures()],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      trailing: FilledButton.tonal(
-                        onPressed: () => ble.connect(device),
-                        child: const Text('Connect'),
+                        ),
+                        trailing: FilledButton.tonal(
+                          onPressed: () => ble.connect(device),
+                          child: const Text('Connect'),
+                        ),
                       ),
                     ),
-                  ),
-                ),
+                  );
+                },
               ),
             const SizedBox(height: 10),
             Container(

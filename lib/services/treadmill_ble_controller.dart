@@ -160,6 +160,7 @@ class TreadmillBleController extends ChangeNotifier {
   StreamSubscription<BluetoothConnectionState>? _connStateSub;
 
   BluetoothDevice? _activeDevice;
+  String? _connectingDeviceId;
   SharedPreferences? _prefs;
   Timer? _pollTimer;
   Timer? _watchdogTimer;
@@ -479,7 +480,7 @@ class TreadmillBleController extends ChangeNotifier {
         state != TreadmillRunState.stopping;
     _menuBar.updateState(
       connected: isConnected,
-      deviceName: connectedDeviceName,
+      deviceName: connectedDisplayName,
       runStateLabel: state.label,
       canStart: canStart,
       isRunning: state == TreadmillRunState.running,
@@ -682,6 +683,38 @@ class TreadmillBleController extends ChangeNotifier {
     dailyGoalMinutes = minutes.clamp(5, 360);
     unawaited(_prefs?.setInt(_prefDailyGoalMinutes, dailyGoalMinutes));
     _notify();
+  }
+
+  String? get activeDeviceId =>
+      _activeDevice?.remoteId.str ?? _connectingDeviceId ?? savedDeviceId;
+
+  String displayNameForDevice(String deviceId, String fallbackName) {
+    final custom = deviceProfiles[deviceId]?.customName?.trim();
+    return (custom != null && custom.isNotEmpty) ? custom : fallbackName;
+  }
+
+  String? get connectedDisplayName {
+    final raw = connectedDeviceName;
+    if (raw == null) return null;
+    final id = activeDeviceId;
+    return id != null ? displayNameForDevice(id, raw) : raw;
+  }
+
+  String? get savedDisplayName {
+    final id = savedDeviceId;
+    if (id == null) return savedDeviceName;
+    return displayNameForDevice(id, savedDeviceName ?? 'Saved Device');
+  }
+
+  void renameDevice(String deviceId, String? newName) {
+    if (deviceId.isEmpty) return;
+    final trimmed = newName?.trim();
+    final existing =
+        deviceProfiles[deviceId] ?? DeviceProfile(deviceId: deviceId);
+    final updated = (trimmed == null || trimmed.isEmpty)
+        ? existing.copyWith(clearCustomName: true)
+        : existing.copyWith(customName: trimmed);
+    updateActiveDeviceProfile(updated);
   }
 
   void updateActiveDeviceProfile(DeviceProfile profile) {
@@ -982,6 +1015,7 @@ class TreadmillBleController extends ChangeNotifier {
   /// Seeds controller state for widget tests and screenshot generation only.
   @visibleForTesting
   void seedPreviewState({
+    String? deviceId,
     String deviceName = 'FS-C3FD07',
     TreadmillProtocol protocol = TreadmillProtocol.fitShow,
     List<TreadmillProtocol>? protocols,
@@ -999,6 +1033,10 @@ class TreadmillBleController extends ChangeNotifier {
     isConnected = connected;
     isConnecting = false;
     isReconnecting = false;
+    if (deviceId != null) {
+      savedDeviceId = deviceId;
+      savedDeviceName = deviceName;
+    }
     connectedDeviceName = connected ? deviceName : null;
     availableProtocols =
         protocols ?? [protocol, if (protocol != TreadmillProtocol.ftms) TreadmillProtocol.ftms];
@@ -1144,6 +1182,7 @@ class TreadmillBleController extends ChangeNotifier {
     reconnectAttempt = 0;
     reconnectingDeviceName = null;
     isConnecting = true;
+    _connectingDeviceId = target.id;
     connectedDeviceName = target.name;
     _activeDevice = target.device;
     _notify();
@@ -1199,6 +1238,7 @@ class TreadmillBleController extends ChangeNotifier {
         ? device.platformName.trim()
         : fallbackName;
     connectedDeviceName = name;
+    _connectingDeviceId = null;
     savedDeviceId = device.remoteId.str;
     savedDeviceName = name;
     unawaited(_prefs?.setString(_prefSavedDeviceId, savedDeviceId!));
@@ -1303,7 +1343,7 @@ class TreadmillBleController extends ChangeNotifier {
     isConnecting = false;
     isReconnecting = true;
     reconnectAttempt = 0;
-    reconnectingDeviceName = connectedDeviceName ?? savedDeviceName ?? 'Treadmill';
+    reconnectingDeviceName = connectedDisplayName ?? savedDisplayName ?? 'Treadmill';
     if (reason != null) {
       lastError = reason;
     }
@@ -1383,6 +1423,7 @@ class TreadmillBleController extends ChangeNotifier {
     reconnectAttempt = 0;
     reconnectingDeviceName = null;
     connectedDeviceName = null;
+    _connectingDeviceId = null;
     _activeDevice = null;
     _sawConnectedEvent = false;
     _hasSyncedRunningSpeed = false;
@@ -2982,7 +3023,13 @@ class TreadmillBleController extends ChangeNotifier {
   String buildDiagnosticsReport() {
     final buf = StringBuffer();
     buf.writeln('=== Treadmill Control (Flutter) Diagnostics ===');
-    buf.writeln('Device: ${connectedDeviceName ?? 'Not connected'}');
+    buf.writeln(
+      connectedDisplayName != null &&
+              connectedDeviceName != null &&
+              connectedDisplayName != connectedDeviceName
+          ? 'Device: $connectedDisplayName ($connectedDeviceName)'
+          : 'Device: ${connectedDeviceName ?? 'Not connected'}',
+    );
     buf.writeln('Bluetooth State: $adapterStateLabel');
     buf.writeln('Active Protocol: ${activeProtocol.displayName}');
     buf.writeln(

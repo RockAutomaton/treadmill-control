@@ -17,6 +17,10 @@ class SettingsScreen extends StatelessWidget {
       builder: (context, _) {
         final cs = Theme.of(context).colorScheme;
         final isDark = Theme.of(context).brightness == Brightness.dark;
+        final platform = Theme.of(context).platform;
+        final isDesktop = platform == TargetPlatform.macOS ||
+            platform == TargetPlatform.windows ||
+            platform == TargetPlatform.linux;
 
         return Scaffold(
           appBar: AppBar(
@@ -157,11 +161,27 @@ class SettingsScreen extends StatelessWidget {
                               onChanged: controller.setReleaseWhenIdle,
                             ),
                             if (controller.savedDeviceId != null) ...[
+                              if (!controller.isConnected) ...[
+                                const Divider(height: 1),
+                                ListTile(
+                                  leading: const Icon(Icons.edit_outlined),
+                                  title: Text(
+                                    'Rename ${controller.savedDisplayName ?? 'Saved Device'}',
+                                  ),
+                                  onTap: () => showRenameDeviceDialog(
+                                    context,
+                                    controller: controller,
+                                    deviceId: controller.savedDeviceId!,
+                                    defaultName:
+                                        controller.savedDeviceName ?? 'Treadmill',
+                                  ),
+                                ),
+                              ],
                               const Divider(height: 1),
                               ListTile(
                                 leading: const Icon(Icons.link_off_rounded),
                                 title: Text(
-                                  'Forget ${controller.savedDeviceName ?? 'Saved Device'}',
+                                  'Forget ${controller.savedDisplayName ?? 'Saved Device'}',
                                 ),
                                 onTap: controller.forgetSavedDevice,
                               ),
@@ -218,6 +238,27 @@ class SettingsScreen extends StatelessWidget {
                             return Card(
                               child: Column(
                                 children: [
+                                  ListTile(
+                                    leading: const Icon(Icons.edit_outlined),
+                                    title: const Text('Device name'),
+                                    subtitle: Text(
+                                      profile.customName != null
+                                          ? '${profile.customName} (${controller.connectedDeviceName ?? controller.savedDeviceName ?? 'BLE'})'
+                                          : 'Default (${controller.connectedDeviceName ?? controller.savedDeviceName ?? 'BLE'})',
+                                    ),
+                                    trailing:
+                                        const Icon(Icons.chevron_right_rounded),
+                                    onTap: () => showRenameDeviceDialog(
+                                      context,
+                                      controller: controller,
+                                      deviceId: profile.deviceId,
+                                      defaultName:
+                                          controller.connectedDeviceName ??
+                                              controller.savedDeviceName ??
+                                              'Treadmill',
+                                    ),
+                                  ),
+                                  const Divider(height: 1),
                                   SwitchListTile(
                                     title: const Text('Hardware reports mph'),
                                     subtitle: const Text(
@@ -279,27 +320,29 @@ class SettingsScreen extends StatelessWidget {
                           },
                         ),
                       ],
-                      const SizedBox(height: 20),
-                      _sectionHeader(context, 'Keyboard Shortcuts'),
-                      const SizedBox(height: 8),
-                      Card(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 12,
-                          ),
-                          child: Wrap(
-                            spacing: 16,
-                            runSpacing: 10,
-                            children: const [
-                              _ShortcutHint(keys: 'Space', label: 'Start / Pause'),
-                              _ShortcutHint(keys: 'Esc', label: 'Stop'),
-                              _ShortcutHint(keys: '↑ / ↓', label: 'Adjust Speed'),
-                              _ShortcutHint(keys: 'Shift + ↑/↓', label: 'Incline'),
-                            ],
+                      if (isDesktop) ...[
+                        const SizedBox(height: 20),
+                        _sectionHeader(context, 'Keyboard Shortcuts'),
+                        const SizedBox(height: 8),
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 12,
+                            ),
+                            child: Wrap(
+                              spacing: 16,
+                              runSpacing: 10,
+                              children: const [
+                                _ShortcutHint(keys: 'Space', label: 'Start / Pause'),
+                                _ShortcutHint(keys: 'Esc', label: 'Stop'),
+                                _ShortcutHint(keys: '↑ / ↓', label: 'Adjust Speed'),
+                                _ShortcutHint(keys: 'Shift + ↑/↓', label: 'Incline'),
+                              ],
+                            ),
                           ),
                         ),
-                      ),
+                      ],
                       const SizedBox(height: 20),
                       _sectionHeader(context, 'Advanced'),
                       const SizedBox(height: 8),
@@ -702,6 +745,98 @@ class _ShortcutHint extends StatelessWidget {
                 color: cs.onSurfaceVariant,
                 fontWeight: FontWeight.w500,
               ),
+        ),
+      ],
+    );
+  }
+}
+
+Future<void> showRenameDeviceDialog(
+  BuildContext context, {
+  required TreadmillBleController controller,
+  required String deviceId,
+  required String defaultName,
+}) {
+  final currentCustom = controller.deviceProfiles[deviceId]?.customName ?? '';
+  return showDialog<void>(
+    context: context,
+    builder: (dialogContext) => _RenameDeviceDialog(
+      initialName: currentCustom,
+      defaultName: defaultName,
+      onSave: (value) => controller.renameDevice(deviceId, value),
+    ),
+  );
+}
+
+class _RenameDeviceDialog extends StatefulWidget {
+  const _RenameDeviceDialog({
+    required this.initialName,
+    required this.defaultName,
+    required this.onSave,
+  });
+
+  final String initialName;
+  final String defaultName;
+  final ValueChanged<String?> onSave;
+
+  @override
+  State<_RenameDeviceDialog> createState() => _RenameDeviceDialogState();
+}
+
+class _RenameDeviceDialogState extends State<_RenameDeviceDialog> {
+  late final TextEditingController _textController;
+
+  @override
+  void initState() {
+    super.initState();
+    _textController = TextEditingController(text: widget.initialName);
+  }
+
+  @override
+  void dispose() {
+    _textController.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    widget.onSave(_textController.text);
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasCustom = widget.initialName.trim().isNotEmpty;
+    return AlertDialog(
+      title: const Text('Rename Device'),
+      content: TextField(
+        controller: _textController,
+        autofocus: true,
+        maxLength: 40,
+        textCapitalization: TextCapitalization.words,
+        textInputAction: TextInputAction.done,
+        decoration: InputDecoration(
+          labelText: 'Device name',
+          hintText: widget.defaultName,
+          helperText: 'Bluetooth name: ${widget.defaultName}',
+        ),
+        onSubmitted: (_) => _submit(),
+      ),
+      actions: [
+        if (hasCustom)
+          TextButton(
+            onPressed: () {
+              widget.onSave(null);
+              Navigator.of(context).pop();
+            },
+            child: const Text('Reset'),
+          ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('Save'),
         ),
       ],
     );
