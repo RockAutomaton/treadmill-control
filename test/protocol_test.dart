@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:treadmill_control/models/treadmill_types.dart';
+import 'package:treadmill_control/models/workout_session_tracker.dart';
 import 'package:treadmill_control/protocols/fitshow_protocol.dart';
 import 'package:treadmill_control/protocols/ftms_protocol.dart';
 import 'package:treadmill_control/protocols/kingsmith_protocol.dart';
@@ -192,6 +193,86 @@ void main() {
         TreadmillDiscovery.isLikelyTreadmill(name: 'Headphones', advertisedServiceUuids: const ['180A']),
         isFalse,
       );
+    });
+  });
+
+  group('WorkoutSessionTracker', () {
+    test('syncs hardware time and preserves/accumulates totals across soft-pause', () {
+      final tracker = WorkoutSessionTracker();
+
+      var state = tracker.applyTelemetry(const TreadmillTelemetry(
+        runState: TreadmillRunState.running,
+        speedKmh: 3.0,
+        elapsedSeconds: 30,
+        distanceMeters: 50,
+        calories: 10,
+      ));
+      expect(state.elapsedSeconds, 30);
+      expect(state.distanceMeters, closeTo(50, 0.001));
+      expect(state.calories, 10);
+
+      // Soft-pause freezes totals even when hardware reports stopping/idle zeros
+      tracker.beginSoftPause();
+      expect(tracker.isSoftPaused, isTrue);
+      state = tracker.applyTelemetry(const TreadmillTelemetry(
+        runState: TreadmillRunState.stopping,
+        speedKmh: 0,
+        elapsedSeconds: 0,
+        distanceMeters: 0,
+        calories: 0,
+      ));
+      expect(state.runState, TreadmillRunState.paused);
+      expect(state.elapsedSeconds, 30);
+      expect(state.distanceMeters, closeTo(50, 0.001));
+      expect(state.calories, 10);
+
+      // Resume ignores stale pre-stop frame, then accumulates fresh hardware segment
+      tracker.beginResume();
+      state = tracker.applyTelemetry(const TreadmillTelemetry(
+        runState: TreadmillRunState.running,
+        speedKmh: 3.0,
+        elapsedSeconds: 30,
+        distanceMeters: 50,
+        calories: 10,
+      ));
+      expect(state.elapsedSeconds, 30);
+
+      state = tracker.applyTelemetry(const TreadmillTelemetry(
+        runState: TreadmillRunState.running,
+        speedKmh: 3.0,
+        elapsedSeconds: 1,
+        distanceMeters: 12,
+        calories: 2,
+      ));
+      expect(state.elapsedSeconds, 31);
+      expect(state.distanceMeters, closeTo(62, 0.001));
+      expect(state.calories, 12);
+
+      // Explicit reset clears everything
+      tracker.reset();
+      expect(tracker.isSoftPaused, isFalse);
+      expect(tracker.totalElapsedSeconds, 0);
+      expect(tracker.totalDistanceMeters, 0);
+      expect(tracker.totalCalories, 0);
+    });
+
+    test('falls back to wall-clock tick when hardware elapsed stays zero', () {
+      final tracker = WorkoutSessionTracker();
+      final t0 = DateTime(2027, 1, 1, 8, 0, 0);
+
+      var state = tracker.applyTelemetry(
+        const TreadmillTelemetry(
+          runState: TreadmillRunState.running,
+          speedKmh: 2.5,
+          elapsedSeconds: 0,
+        ),
+        now: t0,
+      );
+      expect(state.elapsedSeconds, 0);
+
+      final ticked = tracker.tick(state, now: t0.add(const Duration(seconds: 7)));
+      expect(ticked, isNotNull);
+      expect(ticked!.elapsedSeconds, 7);
     });
   });
 }

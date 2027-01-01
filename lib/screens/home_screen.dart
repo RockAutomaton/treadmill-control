@@ -807,6 +807,16 @@ class _HomeScreenState extends State<HomeScreen> {
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
             ),
+            if (ble.isSoftPaused) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Session paused — Resume continues time & restores speed',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: Colors.orange.shade300,
+                    ),
+              ),
+            ],
           ],
         ),
       ),

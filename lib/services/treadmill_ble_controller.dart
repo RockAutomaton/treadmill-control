@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../models/treadmill_types.dart';
+import '../models/workout_session_tracker.dart';
 import '../protocols/fitshow_protocol.dart';
 import '../protocols/ftms_protocol.dart';
 import '../protocols/kingsmith_protocol.dart';
@@ -90,6 +91,7 @@ class TreadmillBleController extends ChangeNotifier {
   BluetoothDevice? _activeDevice;
   SharedPreferences? _prefs;
   Timer? _pollTimer;
+  Timer? _clockTickTimer;
   Timer? _fitShowStartFallbackTimer;
   Timer? _fitShowPauseFallbackTimer;
   Timer? _ftmsStartFallbackTimer;
@@ -103,7 +105,8 @@ class TreadmillBleController extends ChangeNotifier {
   bool _ftmsControlGranted = false;
   bool _pendingFtmsStart = false;
   bool _fitShowSupportsPauseV11 = false;
-  bool _fitShowSoftPaused = false;
+  final WorkoutSessionTracker _session = WorkoutSessionTracker();
+  bool get isSoftPaused => _session.isSoftPaused;
   bool _fitShowHardwarePauseUnsupported = false;
   int _fitShowPauseStage = 0; // 0=none, 1=tried 0x06, 2=tried 0x0A
   double? _pausedResumeSpeedKmh;
@@ -285,9 +288,29 @@ class TreadmillBleController extends ChangeNotifier {
     }
   }
 
+  void _syncClockTicker() {
+    final shouldTick = isConnected &&
+        telemetry.runState == TreadmillRunState.running &&
+        !_session.isSoftPaused;
+    if (!shouldTick) {
+      _clockTickTimer?.cancel();
+      _clockTickTimer = null;
+      return;
+    }
+    if (_clockTickTimer != null) return;
+    _clockTickTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      final updated = _session.tick(telemetry);
+      if (updated != null) {
+        telemetry = updated;
+        _notify();
+      }
+    });
+  }
+
   void _notify() {
     _syncWakelock();
     _syncIdleReleaseTimer();
+    _syncClockTicker();
     if (!_disposed) {
       notifyListeners();
     }
@@ -549,6 +572,8 @@ class TreadmillBleController extends ChangeNotifier {
     _activationGeneration++;
     _pollTimer?.cancel();
     _pollTimer = null;
+    _clockTickTimer?.cancel();
+    _clockTickTimer = null;
     _fitShowStartFallbackTimer?.cancel();
     _fitShowStartFallbackTimer = null;
     _fitShowPauseFallbackTimer?.cancel();
@@ -659,7 +684,7 @@ class TreadmillBleController extends ChangeNotifier {
     _ftmsControlGranted = false;
     _pendingFtmsStart = false;
     _fitShowSupportsPauseV11 = false;
-    _fitShowSoftPaused = false;
+    _session.reset();
     _fitShowHardwarePauseUnsupported = false;
     _fitShowPauseStage = 0;
     _pausedResumeSpeedKmh = null;
@@ -670,6 +695,8 @@ class TreadmillBleController extends ChangeNotifier {
   void _cancelTimers() {
     _pollTimer?.cancel();
     _pollTimer = null;
+    _clockTickTimer?.cancel();
+    _clockTickTimer = null;
     _fitShowStartFallbackTimer?.cancel();
     _fitShowStartFallbackTimer = null;
     _fitShowPauseFallbackTimer?.cancel();
@@ -697,7 +724,7 @@ class TreadmillBleController extends ChangeNotifier {
     _ftmsControlGranted = false;
     _pendingFtmsStart = false;
     _fitShowSupportsPauseV11 = false;
-    _fitShowSoftPaused = false;
+    _session.reset();
     _fitShowHardwarePauseUnsupported = false;
     _fitShowPauseStage = 0;
     _pausedResumeSpeedKmh = null;
@@ -864,11 +891,13 @@ class TreadmillBleController extends ChangeNotifier {
         _fitShowPauseFallbackTimer?.cancel();
         _fitShowPauseFallbackTimer = null;
         _fitShowPauseStage = 0;
-        final wasSoftPaused = _fitShowSoftPaused;
-        _fitShowSoftPaused = false;
-        if (wasSoftPaused && _pausedResumeSpeedKmh != null) {
-          targetSpeedKmh = speedRange.clamp(_pausedResumeSpeedKmh!);
-          _pausedResumeSpeedKmh = null;
+        final wasSoftPaused = _session.isSoftPaused;
+        if (wasSoftPaused) {
+          _session.beginResume();
+          if (_pausedResumeSpeedKmh != null) {
+            targetSpeedKmh = speedRange.clamp(_pausedResumeSpeedKmh!);
+            _pausedResumeSpeedKmh = null;
+          }
         }
         final shouldResume = !wasSoftPaused &&
             telemetry.runState == TreadmillRunState.paused &&
@@ -1088,9 +1117,18 @@ class TreadmillBleController extends ChangeNotifier {
   }
 
   Future<void> _triggerFitShowSoftPause() async {
-    _fitShowSoftPaused = true;
-    telemetry = telemetry.copyWith(runState: TreadmillRunState.paused);
-    _log('INFO', 'FitShow Pause (soft-pause via Stop)');
+    _session.beginSoftPause();
+    telemetry = telemetry.copyWith(
+      runState: TreadmillRunState.paused,
+      speedKmh: 0,
+      elapsedSeconds: _session.totalElapsedSeconds,
+      distanceMeters: _session.totalDistanceMeters,
+      calories: _session.totalCalories,
+    );
+    _log(
+      'INFO',
+      'FitShow Pause (soft-pause via Stop; session time ${telemetry.formattedElapsedTime} preserved)',
+    );
     _notify();
     await _write(
       FitShowProtocol.stopCommand(),
@@ -1108,10 +1146,10 @@ class TreadmillBleController extends ChangeNotifier {
     _fitShowPauseFallbackTimer?.cancel();
     _fitShowPauseFallbackTimer = null;
     _fitShowPauseStage = 0;
-    _fitShowSoftPaused = false;
+    _session.reset();
     _pausedResumeSpeedKmh = null;
     _fitShowPendingTargetSpeedKmh = null;
-    telemetry = telemetry.copyWith(runState: TreadmillRunState.stopping);
+    telemetry = const TreadmillTelemetry(runState: TreadmillRunState.stopping);
     _notify();
 
     switch (activeProtocol) {
@@ -1279,7 +1317,8 @@ class TreadmillBleController extends ChangeNotifier {
       }
     } else if (service == FtmsProtocol.serviceUuid &&
         charUuid == FtmsProtocol.treadmillDataUuid) {
-      telemetry = FtmsProtocol.decodeTreadmillData(data, telemetry);
+      final decoded = FtmsProtocol.decodeTreadmillData(data, telemetry);
+      telemetry = _session.applyTelemetry(decoded);
     } else if (service == FtmsProtocol.serviceUuid &&
         charUuid == FtmsProtocol.machineStatusUuid) {
       final state = FtmsProtocol.decodeMachineStatus(data);
@@ -1353,28 +1392,18 @@ class TreadmillBleController extends ChangeNotifier {
           'FitShow Incline: ${info.minIncline}–${info.maxIncline}, v1.1 Pause: ${info.supportsPauseV11}',
         );
       } else {
-        final updated = FitShowProtocol.decodeFrame(data, telemetry);
-        if (updated != null) {
-          if (updated.runState == TreadmillRunState.paused) {
+        final decoded = FitShowProtocol.decodeFrame(data, telemetry);
+        if (decoded != null) {
+          if (decoded.runState == TreadmillRunState.paused) {
             _fitShowPauseFallbackTimer?.cancel();
             _fitShowPauseFallbackTimer = null;
             _fitShowPauseStage = 0;
-            telemetry = updated;
-          } else if (_fitShowSoftPaused &&
-              (updated.runState == TreadmillRunState.idle ||
-                  updated.runState == TreadmillRunState.stopping)) {
-            telemetry = updated.copyWith(
-              runState: TreadmillRunState.paused,
-              speedKmh: 0,
-            );
-          } else if (_fitShowSoftPaused &&
-              updated.runState == TreadmillRunState.running) {
-            _fitShowSoftPaused = false;
-            _pausedResumeSpeedKmh = null;
-            telemetry = updated;
-          } else {
-            telemetry = updated;
           }
+          if (_session.isSoftPaused &&
+              decoded.runState == TreadmillRunState.running) {
+            _pausedResumeSpeedKmh = null;
+          }
+          telemetry = _session.applyTelemetry(decoded);
 
           if (telemetry.runState == TreadmillRunState.running) {
             _fitShowStartFallbackTimer?.cancel();
@@ -1398,9 +1427,9 @@ class TreadmillBleController extends ChangeNotifier {
       }
     } else if (service == KingSmithProtocol.serviceUuid &&
         charUuid == KingSmithProtocol.notifyUuid) {
-      final updated = KingSmithProtocol.decodeStatusFrame(data, telemetry);
-      if (updated != null) {
-        telemetry = updated;
+      final decoded = KingSmithProtocol.decodeStatusFrame(data, telemetry);
+      if (decoded != null) {
+        telemetry = _session.applyTelemetry(decoded);
         _syncTargetSpeedIfJoiningRunningBelt();
       }
     }
