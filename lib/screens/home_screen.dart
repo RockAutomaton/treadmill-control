@@ -267,11 +267,6 @@ class _HomeScreenState extends State<HomeScreen> {
                           padding: const EdgeInsets.only(right: 6),
                           child: _demoBadge(context),
                         ),
-                      if (ble.isConnected && isWide)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 4),
-                          child: _stateBadge(context, ble.telemetry.runState),
-                        ),
                       IconButton(
                         icon: const Icon(Icons.settings_outlined),
                         tooltip: 'Settings & Diagnostics',
@@ -368,7 +363,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildConnectionBar(context, isWide: isWide),
+        _buildConnectionBar(context),
         if (ble.adapterState == BluetoothAdapterState.off ||
             ble.adapterState == BluetoothAdapterState.unauthorized) ...[
           const SizedBox(height: 12),
@@ -474,38 +469,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _stateBadge(BuildContext context, TreadmillRunState state) {
-    final color = _stateColor(context, state);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.16),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: color.withValues(alpha: 0.4)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 7,
-            height: 7,
-            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 6),
-          Text(
-            state.label,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: color,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildConnectionBar(BuildContext context, {bool isWide = false}) {
+  Widget _buildConnectionBar(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final brightness = Theme.of(context).brightness;
     final statusColor = ble.isConnected
@@ -513,111 +477,79 @@ class _HomeScreenState extends State<HomeScreen> {
         : (ble.isConnecting || ble.isReconnecting
             ? AppSemanticColors.warningIcon(brightness)
             : cs.outline);
-    final showProtocolToggle =
-        ble.isConnected && ble.availableProtocols.length > 1;
-    final protocolToggle = showProtocolToggle
-        ? SegmentedButton<TreadmillProtocol>(
-            segments: ble.availableProtocols
-                .map(
-                  (p) => ButtonSegment(
-                    value: p,
-                    label: Text(p.shortName),
-                  ),
-                )
-                .toList(),
-            selected: {ble.activeProtocol},
-            onSelectionChanged: (s) => ble.selectProtocol(s.first),
-            style: const ButtonStyle(
-              visualDensity: VisualDensity.compact,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-          )
-        : null;
 
     return Card(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        child: Column(
+        child: Row(
           children: [
-            Row(
-              children: [
-                Container(
-                  width: 10,
-                  height: 10,
-                  decoration: BoxDecoration(
-                    color: statusColor,
-                    shape: BoxShape.circle,
-                    boxShadow: ble.isConnected
-                        ? [
-                            BoxShadow(
-                              color: statusColor.withValues(alpha: 0.55),
-                              blurRadius: 8,
-                            ),
-                          ]
-                        : null,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    ble.isConnected
-                        ? '${ble.connectedDeviceName ?? 'Treadmill'} • ${ble.activeProtocol.shortName}'
-                        : (ble.isConnecting
-                            ? 'Connecting to ${ble.connectedDeviceName ?? '...'}'
-                            : (ble.isReconnecting
-                                ? 'Reconnecting...'
-                                : 'Bluetooth: ${ble.adapterStateLabel}')),
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
+            Container(
+              width: 10,
+              height: 10,
+              decoration: BoxDecoration(
+                color: statusColor,
+                shape: BoxShape.circle,
+                boxShadow: ble.isConnected
+                    ? [
+                        BoxShadow(
+                          color: statusColor.withValues(alpha: 0.55),
+                          blurRadius: 8,
                         ),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                if (isWide && protocolToggle != null) ...[
-                  protocolToggle,
-                  const SizedBox(width: 10),
-                ],
-                if (ble.isConnecting) ...[
-                  const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                  const SizedBox(width: 8),
-                  TextButton(
-                    onPressed: ble.disconnect,
-                    child: const Text('Cancel'),
-                  ),
-                ] else if (ble.isDemoMode)
-                  OutlinedButton(
-                    onPressed: ble.exitDemoMode,
-                    style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    child: const Text('Exit Demo'),
-                  )
-                else if (ble.isConnected)
-                  OutlinedButton(
-                    onPressed: () => _confirmDisconnect(context),
-                    style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    child: const Text('Disconnect'),
-                  )
-                else if (ble.isReconnecting)
-                  OutlinedButton(
-                    onPressed: ble.cancelReconnect,
-                    style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    child: const Text('Cancel'),
-                  ),
-              ],
+                      ]
+                    : null,
+              ),
             ),
-            if (!isWide && protocolToggle != null) ...[
-              const SizedBox(height: 8),
-              protocolToggle,
-            ],
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                ble.isConnected
+                    ? (ble.connectedDeviceName ?? 'Treadmill')
+                    : (ble.isConnecting
+                        ? 'Connecting to ${ble.connectedDeviceName ?? '...'}'
+                        : (ble.isReconnecting
+                            ? 'Reconnecting...'
+                            : 'Bluetooth: ${ble.adapterStateLabel}')),
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            if (ble.isConnecting) ...[
+              const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              const SizedBox(width: 8),
+              TextButton(
+                onPressed: ble.disconnect,
+                child: const Text('Cancel'),
+              ),
+            ] else if (ble.isDemoMode)
+              OutlinedButton(
+                onPressed: ble.exitDemoMode,
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                child: const Text('Exit Demo'),
+              )
+            else if (ble.isConnected)
+              OutlinedButton(
+                onPressed: () => _confirmDisconnect(context),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                child: const Text('Disconnect'),
+              )
+            else if (ble.isReconnecting)
+              OutlinedButton(
+                onPressed: ble.cancelReconnect,
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                child: const Text('Cancel'),
+              ),
           ],
         ),
       ),
@@ -1241,11 +1173,11 @@ class _HomeScreenState extends State<HomeScreen> {
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const SizedBox(height: 16),
+                              const SizedBox(height: 14),
                               Text(
                                 displaySpeed.toStringAsFixed(1),
                                 style: TextStyle(
-                                  fontSize: compact ? 48 : 56,
+                                  fontSize: compact ? 52 : 60,
                                   fontWeight: FontWeight.w800,
                                   height: 1.0,
                                   fontFeatures: const [
@@ -1253,7 +1185,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                   ],
                                 ),
                               ),
-                              const SizedBox(height: 4),
+                              const SizedBox(height: 6),
                               Text(
                                 ble.speedUnit.label,
                                 style: (compact
@@ -1264,8 +1196,6 @@ class _HomeScreenState extends State<HomeScreen> {
                                       fontWeight: FontWeight.w600,
                                     ),
                               ),
-                              const SizedBox(height: 8),
-                              _stateBadge(context, ble.telemetry.runState),
                             ],
                           ),
                         ),
@@ -1338,10 +1268,17 @@ class _HomeScreenState extends State<HomeScreen> {
     final isRunning = state == TreadmillRunState.running;
     final isStarting = state == TreadmillRunState.starting;
     final isPaused = state == TreadmillRunState.paused;
+    final isStopping = state == TreadmillRunState.stopping;
 
-    final canStart = !disconnected && !isRunning && !isStarting;
+    final canStart = !disconnected && !isRunning && !isStarting && !isStopping;
     final canPause = !disconnected && isRunning;
     final canStop = !disconnected;
+
+    final startLabel = isStarting
+        ? 'Starting…'
+        : (isRunning ? 'Running' : (isPaused ? 'Resume' : 'Start'));
+    final pauseLabel = isPaused ? 'Paused' : 'Pause';
+    final stopLabel = isStopping ? 'Stopping…' : 'Stop';
 
     final buttonTextStyle = Theme.of(context).textTheme.labelLarge?.copyWith(
           fontSize: 15.5,
@@ -1353,10 +1290,23 @@ class _HomeScreenState extends State<HomeScreen> {
         Expanded(
           child: FilledButton.icon(
             onPressed: canStart ? _triggerStart : null,
-            icon: const Icon(Icons.play_arrow_rounded),
+            icon: isStarting
+                ? SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  )
+                : Icon(
+                    isRunning
+                        ? Icons.check_circle_outline_rounded
+                        : Icons.play_arrow_rounded,
+                  ),
             label: FittedBox(
               fit: BoxFit.scaleDown,
-              child: Text(isPaused ? 'Resume' : 'Start'),
+              child: Text(startLabel),
             ),
             style: FilledButton.styleFrom(
               backgroundColor: cs.primary,
@@ -1374,9 +1324,9 @@ class _HomeScreenState extends State<HomeScreen> {
           child: FilledButton.icon(
             onPressed: canPause ? _triggerPause : null,
             icon: const Icon(Icons.pause_rounded),
-            label: const FittedBox(
+            label: FittedBox(
               fit: BoxFit.scaleDown,
-              child: Text('Pause'),
+              child: Text(pauseLabel),
             ),
             style: FilledButton.styleFrom(
               backgroundColor: AppSemanticColors.pauseAmber(brightness),
@@ -1393,10 +1343,19 @@ class _HomeScreenState extends State<HomeScreen> {
         Expanded(
           child: FilledButton.icon(
             onPressed: canStop ? _triggerStop : null,
-            icon: const Icon(Icons.stop_rounded),
-            label: const FittedBox(
+            icon: isStopping
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Icon(Icons.stop_rounded),
+            label: FittedBox(
               fit: BoxFit.scaleDown,
-              child: Text('Stop'),
+              child: Text(stopLabel),
             ),
             style: FilledButton.styleFrom(
               backgroundColor: AppSemanticColors.stopRed(brightness),
@@ -1443,30 +1402,37 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
         const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: _bigStatTile(
-                context,
-                icon: Icons.speed_rounded,
-                label: 'PACE (${unit.paceUnitLabel})',
-                value: unit.formatPace(ble.telemetry.speedKmh),
-                fontSize: 22,
-                highlight: false,
-              ),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.speed_rounded,
+                  size: 18,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  'PACE (${unit.paceUnitLabel})',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        letterSpacing: 0.7,
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+                const Spacer(),
+                Text(
+                  unit.formatPace(ble.telemetry.speedKmh),
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _bigStatTile(
-                context,
-                icon: Icons.local_fire_department_outlined,
-                label: 'CALORIES (kcal)',
-                value: '${ble.telemetry.calories}',
-                fontSize: 22,
-                highlight: false,
-              ),
-            ),
-          ],
+          ),
         ),
         if (ble.liveHeartRateBpm != null || ble.isHrConnected) ...[
           const SizedBox(height: 10),

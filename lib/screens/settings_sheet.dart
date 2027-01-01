@@ -292,6 +292,43 @@ class SettingsScreen extends StatelessWidget {
                         ),
                       ),
                       if (controller.isConnected &&
+                          controller.availableProtocols.length > 1) ...[
+                        const SizedBox(height: 20),
+                        _sectionHeader(context, 'Active Protocol'),
+                        const SizedBox(height: 8),
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(14),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Text(
+                                  'Switch only if your treadmill ignores commands on the detected protocol.',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(color: cs.onSurfaceVariant),
+                                ),
+                                const SizedBox(height: 10),
+                                SegmentedButton<TreadmillProtocol>(
+                                  segments: controller.availableProtocols
+                                      .map(
+                                        (p) => ButtonSegment(
+                                          value: p,
+                                          label: Text(p.shortName),
+                                        ),
+                                      )
+                                      .toList(),
+                                  selected: {controller.activeProtocol},
+                                  onSelectionChanged: (s) =>
+                                      controller.selectProtocol(s.first),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (controller.isConnected &&
                           !controller.isDemoMode &&
                           controller.savedDeviceId != null) ...[
                         const SizedBox(height: 20),
