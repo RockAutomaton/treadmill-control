@@ -1204,7 +1204,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ],
             ),
-            SizedBox(height: compact ? 4 : 12),
+            SizedBox(height: compact ? 8 : 14),
             SizedBox(
               width: compact ? 220 : 254,
               height: compact ? 182 : 216,
@@ -1229,11 +1229,11 @@ class _HomeScreenState extends State<HomeScreen> {
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const SizedBox(height: 10),
+                              const SizedBox(height: 16),
                               Text(
                                 displaySpeed.toStringAsFixed(1),
                                 style: TextStyle(
-                                  fontSize: compact ? 58 : 68,
+                                  fontSize: compact ? 48 : 56,
                                   fontWeight: FontWeight.w800,
                                   height: 1.0,
                                   fontFeatures: const [
@@ -1241,18 +1241,18 @@ class _HomeScreenState extends State<HomeScreen> {
                                   ],
                                 ),
                               ),
-                              const SizedBox(height: 2),
+                              const SizedBox(height: 4),
                               Text(
                                 ble.speedUnit.label,
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .titleMedium
+                                style: (compact
+                                        ? Theme.of(context).textTheme.titleSmall
+                                        : Theme.of(context).textTheme.titleMedium)
                                     ?.copyWith(
                                       color: cs.onSurfaceVariant,
                                       fontWeight: FontWeight.w600,
                                     ),
                               ),
-                              const SizedBox(height: 6),
+                              const SizedBox(height: 8),
                               _stateBadge(context, ble.telemetry.runState),
                             ],
                           ),
@@ -1289,6 +1289,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 },
               ),
             ),
+            const SizedBox(height: 4),
             Text(
               ble.inclineRange.isSupported
                   ? '${isRunning ? 'Target' : 'Start speed'}: ${displayTarget.toStringAsFixed(1)} ${ble.speedUnit.label} • Incline: ${ble.telemetry.inclinePercent.toStringAsFixed(ble.inclineRange.incrementPercent < 1 ? 1 : 0)}%'
