@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:treadmill_control/models/treadmill_types.dart';
 import 'package:treadmill_control/models/workout_history.dart';
 import 'package:treadmill_control/models/workout_plan.dart';
@@ -6,6 +7,8 @@ import 'package:treadmill_control/models/workout_session_tracker.dart';
 import 'package:treadmill_control/protocols/fitshow_protocol.dart';
 import 'package:treadmill_control/protocols/ftms_protocol.dart';
 import 'package:treadmill_control/protocols/kingsmith_protocol.dart';
+import 'package:treadmill_control/services/treadmill_ble_controller.dart';
+import 'package:treadmill_control/theme/app_theme.dart';
 
 void main() {
   group('FitShowProtocol', () {
@@ -383,6 +386,73 @@ void main() {
       expect(stats.weekSeconds, 1800);
       expect(stats.weekDistanceMeters, closeTo(2000, 0.001));
       expect(stats.weekCalories, 150);
+
+      final csv = WorkoutSessionRecord.toCsv(decoded);
+      expect(csv, contains('started_at,ended_at,workout_name,duration_seconds'));
+      expect(csv, contains('"30 min Steady Walk"'));
+      expect(csv, contains('2.000'));
+    });
+  });
+
+  group('AppThemePreset', () {
+    test('round-trips storage keys and builds light and dark themes', () {
+      for (final preset in AppThemePreset.values) {
+        expect(AppThemePreset.fromStorage(preset.storageKey), preset);
+        final light = preset.buildTheme(Brightness.light);
+        final dark = preset.buildTheme(Brightness.dark);
+        expect(light.brightness, Brightness.light);
+        expect(dark.brightness, Brightness.dark);
+        expect(light.useMaterial3, isTrue);
+        expect(dark.useMaterial3, isTrue);
+      }
+      expect(AppThemePreset.fromStorage('unknown'), AppThemePreset.emerald);
+      expect(
+        AppThemePreset.oled.buildTheme(Brightness.dark).scaffoldBackgroundColor,
+        const Color(0xFF000000),
+      );
+    });
+  });
+
+  group('DemoMode', () {
+    test('isolates demo history and preserves speed safety invariants', () async {
+      final ble = TreadmillBleController(enableBle: false);
+      addTearDown(ble.dispose);
+
+      expect(ble.isDemoMode, isFalse);
+      expect(ble.workoutHistory, isEmpty);
+
+      await ble.enterDemoMode(startRunning: false, tickTimer: false);
+      expect(ble.isDemoMode, isTrue);
+      expect(ble.isConnected, isTrue);
+      expect(ble.visibleHistory, isNotEmpty);
+      expect(ble.workoutHistory, isEmpty); // real history untouched
+
+      // Safety invariant: setting speed from idle must NOT start the belt
+      await ble.setSpeed(4.0);
+      expect(ble.targetSpeedKmh, closeTo(4.0, 0.001));
+      expect(ble.telemetry.runState, TreadmillRunState.idle);
+      expect(ble.telemetry.speedKmh, 0);
+
+      // Start -> Pause -> Stop lifecycle
+      await ble.start();
+      expect(ble.telemetry.runState, TreadmillRunState.running);
+      expect(ble.telemetry.speedKmh, closeTo(4.0, 0.001));
+
+      await ble.pause();
+      expect(ble.telemetry.runState, TreadmillRunState.paused);
+      expect(ble.telemetry.speedKmh, 0);
+
+      await ble.stop();
+      expect(ble.telemetry.runState, TreadmillRunState.idle);
+
+      final csv = ble.exportHistoryCsv();
+      expect(csv, contains('started_at,ended_at,workout_name'));
+
+      ble.exitDemoMode();
+      expect(ble.isDemoMode, isFalse);
+      expect(ble.isConnected, isFalse);
+      expect(ble.visibleHistory, isEmpty);
+      expect(ble.workoutHistory, isEmpty);
     });
   });
 }

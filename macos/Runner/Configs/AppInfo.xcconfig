@@ -11,4 +11,4 @@ PRODUCT_NAME = treadmill_control
 PRODUCT_BUNDLE_IDENTIFIER = com.local.treadmillControl
 
 // The copyright displayed in application information
-PRODUCT_COPYRIGHT = Copyright © 2027 com.local. All rights reserved.
+PRODUCT_COPYRIGHT = Copyright © 2027 RockAutomaton. MIT License.

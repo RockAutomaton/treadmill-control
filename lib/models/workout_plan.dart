@@ -271,6 +271,32 @@ class WorkoutRunner {
     return next;
   }
 
+  /// Fast-forwards the active workout by [seconds] without triggering callbacks.
+  void fastForward(int seconds) {
+    final plan = activePlan;
+    if (plan == null || seconds <= 0) return;
+    var left = seconds;
+    while (left > 0 && activePlan != null) {
+      if (left < segmentRemainingSeconds) {
+        segmentRemainingSeconds -= left;
+        left = 0;
+      } else {
+        left -= segmentRemainingSeconds;
+        if (currentSegmentIndex + 1 < plan.segments.length) {
+          currentSegmentIndex++;
+          segmentRemainingSeconds = plan.segments[currentSegmentIndex].durationSeconds;
+        } else {
+          hasCompleted = true;
+          completedPlanName = plan.name;
+          activePlan = null;
+          currentSegmentIndex = 0;
+          segmentRemainingSeconds = 0;
+          left = 0;
+        }
+      }
+    }
+  }
+
   static String formatDuration(int totalSeconds) {
     final safe = totalSeconds < 0 ? 0 : totalSeconds;
     final hours = safe ~/ 3600;

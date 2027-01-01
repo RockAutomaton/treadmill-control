@@ -61,6 +61,30 @@ class WorkoutSessionRecord {
   static String encodeList(List<WorkoutSessionRecord> records) =>
       jsonEncode(records.map((r) => r.toJson()).toList());
 
+  static String toCsv(List<WorkoutSessionRecord> records) {
+    final buf = StringBuffer();
+    buf.writeln(
+      'started_at,ended_at,workout_name,duration_seconds,distance_km,avg_speed_kmh,max_speed_kmh,calories,completed_plan',
+    );
+    for (final r in records) {
+      final escapedName = '"${r.workoutName.replaceAll('"', '""')}"';
+      buf.writeln(
+        [
+          r.startedAt.toIso8601String(),
+          r.endedAt.toIso8601String(),
+          escapedName,
+          r.durationSeconds,
+          (r.distanceMeters / 1000.0).toStringAsFixed(3),
+          r.avgSpeedKmh.toStringAsFixed(2),
+          r.maxSpeedKmh.toStringAsFixed(2),
+          r.calories,
+          r.completedPlan,
+        ].join(','),
+      );
+    }
+    return buf.toString();
+  }
+
   static List<WorkoutSessionRecord> decodeList(String? source) {
     if (source == null || source.isEmpty) return [];
     try {

@@ -8,19 +8,55 @@ A clean, privacy-first, cross-platform **Flutter** app to start, pause, stop, an
 
 Supports **Android (phones & tablets)**, **macOS**, and **iOS/iPadOS** with zero accounts, zero cloud sync, and zero tracking.
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/mobile-walk-dark.png" alt="Walk cockpit (Emerald Dark)" width="220" /><br />
+      <sub><b>Walk Cockpit</b> (Emerald Dark)</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/mobile-timers-ocean.png" alt="Timers and intervals (Ocean Dark)" width="220" /><br />
+      <sub><b>Timers &amp; Intervals</b> (Ocean Dark)</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/mobile-history-light.png" alt="Workout history (Violet Light)" width="220" /><br />
+      <sub><b>History &amp; 7-Day Chart</b> (Violet Light)</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/mobile-settings-themes.png" alt="Settings and themes" width="220" /><br />
+      <sub><b>Themes &amp; Settings</b></sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/screenshots/desktop-dashboard.png" alt="macOS Desktop Dashboard" width="900" /><br />
+  <sub><b>Desktop / Tablet Dashboard</b> with NavigationRail, segmented interval progress, live gauge, and inline protocol switcher</sub>
+</p>
+
+## Supported Protocols & Treadmills
+
+| Protocol | Service UUID | Status | Notes |
+| --- | --- | --- | --- |
+| **FitShow** | `0xFFF0` | Verified on hardware | Auto-selected for `FS-` / `LJJ-` and Huawei-locked FTMS pads; supports init handshake, countdown start + run sequence, v1.1 pause/resume, and soft-pause time preservation |
+| **FTMS** | `0x1826` | Supported | Standard Bluetooth SIG Fitness Machine Service |
+| **KingSmith** | `0xFE00` | Fallback | Basic WalkingPad start/stop/speed/telemetry support |
+
+Have a treadmill that doesn't work yet? Open **Settings & Diagnostics → Copy Diagnostics** and file an issue using the [New Treadmill / Protocol Support](.github/ISSUE_TEMPLATE/new-treadmill-support.md) template.
+
 ## Features
 
-- **Multi-protocol BLE engine** with automatic detection:
-  - **FitShow (`0xFFF0`)** — including exact `FS-` / `LJJ-` init handshake, countdown start + run sequence, v1.1 pause/resume, and speed range polling
-  - **FTMS (`0x1826`)** — standard Bluetooth Fitness Machine Service
-  - **KingSmith (`0xFE00`)** — WalkingPad fallback
-- **Responsive UI** — single-column layout on phones, two-column dashboard on tablets and macOS desktop
-- **Live telemetry** — animated speed gauge arc, time, distance, pace (`min/km` or `min/mi`), and calories
-- **Timers & interval workouts** — quick countdown timers (`10m`–`60m` or custom minutes) with auto-stop, built-in steady/interval/pyramid plans, and custom multi-interval speed workouts with automatic transitions and upcoming-change indicators
-- **Workout history** — automatically records completed walks locally with 7-day and all-time totals (walks, time, distance, calories, average speed)
-- **Clean mobile & desktop UI** — tabbed **Walk / Timers / History** navigation (`NavigationBar` on phones, `NavigationRail` on tablets & macOS) with extra-large glanceable Time & Distance readouts and dedicated Settings & Diagnostics screen
-- **Quality of life** — `km/h` / `mph` toggle, `0.1` / `0.5` step controls, range-filtered speed presets, haptic feedback, keep-screen-awake while running, dark/light/system theme toggle
-- **Resilient disconnects** — automatic exponential-backoff reconnect preserving live stats, 5s RX heartbeat watchdog, safe disconnect confirmation when the belt is moving, live speed sync when joining an already-running belt, and optional idle/background BLE release for quick Mac ↔ phone switching
+- **Multi-protocol BLE engine** with automatic detection and live protocol switching
+- **6 curated color themes** — Emerald (default), Ocean, Sunset Amber, Violet, Volt Lime, and pure OLED Black, each with System / Dark / Light modes (danger-red is reserved exclusively for Stop)
+- **Built-in Demo Mode** — explore the full UI, live telemetry, intervals, history chart, and themes without connecting a treadmill (accessible from the scanner screen or Settings; never modifies saved history)
+- **Responsive UI** — single-column layout on phones, two-column dashboard with `NavigationRail` on tablets and macOS desktop
+- **Live telemetry** — animated speed gauge arc with tick marks, soft glow, and target marker; extra-large glanceable Time & Distance readouts, Pace (`min/km` or `min/mi`), and Calories
+- **Timers & interval workouts** — quick countdown timers (`10m`–`60m` or custom) with auto-stop, built-in steady/interval/pyramid plans with visual speed profile bars, segmented progress indicator, and custom multi-interval editor
+- **Workout history & CSV export** — automatically saves walks of 10+ seconds locally with a 7-day activity bar chart, all-time summary, and one-tap CSV export to clipboard
+- **Safety-first controls** — speed sliders, presets, and selecting a timer never start the belt from idle; Stop is always available while connected; safe confirmation dialog when disconnecting an active belt
+- **Resilient disconnects** — exponential-backoff auto-reconnect preserving live stats, 5s RX heartbeat watchdog, live speed sync when joining a running belt, and optional idle/background BLE release for quick Mac ↔ phone switching
 - **Keyboard shortcuts** (desktop / keyboard tablets) — `Space` (Start/Pause), `Esc` (Stop), `↑` / `↓` (Speed)
 - **Built-in BLE Inspector & Log** — view discovered GATT services/characteristics, readable device info, and copy diagnostics to clipboard
 
@@ -39,13 +75,23 @@ flutter build apk --release
 
 # macOS release app
 flutter build macos --release
+
+# iOS release (requires your Apple signing team in Xcode)
+open ios/Runner.xcworkspace
 ```
+
+> **macOS note:** Unsigned locally built or CI-downloaded macOS apps may trigger Gatekeeper on first launch. Right-click the app and choose **Open**, or run `xattr -dr com.apple.quarantine TreadmillControl.app`.
 
 ## Connection Tips
 
 - **Power on the treadmill** and connect inside the app — do **not** pair the treadmill's Bluetooth speaker in system Bluetooth settings.
 - **Only one device** can connect directly to a treadmill's BLE radio at a time; disconnect on one device before connecting from another.
 - If the treadmill accepts BLE commands without starting the belt, **power-cycle the treadmill** (main switch off for 5–10 seconds, then back on) to clear its BLE daughterboard state.
+- On **Android 11 and older**, the OS requires Location permission for Bluetooth Low Energy scanning (Android 12+ uses `BLUETOOTH_SCAN` with `neverForLocation`).
+
+## Contributing
+
+Contributions, protocol dumps, and PRs are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for project layout, testing, and how to add new treadmill protocols.
 
 ## License
 

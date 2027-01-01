@@ -17,6 +17,7 @@ import '../models/workout_session_tracker.dart';
 import '../protocols/fitshow_protocol.dart';
 import '../protocols/ftms_protocol.dart';
 import '../protocols/kingsmith_protocol.dart';
+import '../theme/app_theme.dart';
 
 class DiscoveredTreadmill {
   const DiscoveredTreadmill({
@@ -37,8 +38,10 @@ class DiscoveredTreadmill {
 }
 
 class TreadmillBleController extends ChangeNotifier {
-  TreadmillBleController() {
-    _init();
+  TreadmillBleController({bool enableBle = true}) {
+    if (enableBle) {
+      _init();
+    }
   }
 
   static const String _prefSpeedUnit = 'speed_unit';
@@ -48,6 +51,7 @@ class TreadmillBleController extends ChangeNotifier {
   static const String _prefKeepScreenAwake = 'keep_screen_awake';
   static const String _prefReleaseWhenIdle = 'release_when_idle';
   static const String _prefThemeMode = 'theme_mode';
+  static const String _prefThemePreset = 'theme_preset';
   static const String _prefCustomWorkouts = 'custom_workouts';
   static const String _prefWorkoutHistory = 'workout_history';
   static const int _maxHistoryEntries = 200;
@@ -61,6 +65,7 @@ class TreadmillBleController extends ChangeNotifier {
   bool isConnected = false;
   bool isConnecting = false;
   bool isReconnecting = false;
+  bool isDemoMode = false;
   int reconnectAttempt = 0;
   int get maxReconnectAttempts => _reconnectDelaysSec.length;
   String? reconnectingDeviceName;
@@ -69,6 +74,7 @@ class TreadmillBleController extends ChangeNotifier {
   bool releaseWhenIdle = false;
   bool keepScreenAwake = true;
   ThemeMode themeMode = ThemeMode.system;
+  AppThemePreset themePreset = AppThemePreset.emerald;
   String? connectedDeviceName;
   String? savedDeviceId;
   String? savedDeviceName;
@@ -84,8 +90,11 @@ class TreadmillBleController extends ChangeNotifier {
   List<WorkoutPlan> customWorkouts = [];
   List<WorkoutPlan> get allWorkouts => [...WorkoutPlan.builtInPlans, ...customWorkouts];
   List<WorkoutSessionRecord> workoutHistory = [];
+  List<WorkoutSessionRecord> _demoHistory = [];
+  List<WorkoutSessionRecord> get visibleHistory =>
+      isDemoMode ? _demoHistory : workoutHistory;
   WorkoutHistoryStats get historyStats =>
-      WorkoutHistoryStats.fromRecords(workoutHistory);
+      WorkoutHistoryStats.fromRecords(visibleHistory);
   List<BleLogEntry> logs = [];
   String? lastError;
 
@@ -109,6 +118,8 @@ class TreadmillBleController extends ChangeNotifier {
   Timer? _ftmsStartFallbackTimer;
   Timer? _reconnectTimer;
   Timer? _idleReleaseTimer;
+  Timer? _demoTimer;
+  bool _triedAndroidLocationFallback = false;
   DateTime? _lastRxAt;
   DateTime? _pollingStartedAt;
   bool _sawConnectedEvent = false;
@@ -172,6 +183,7 @@ class TreadmillBleController extends ChangeNotifier {
       'light' => ThemeMode.light,
       _ => ThemeMode.system,
     };
+    themePreset = AppThemePreset.fromStorage(_prefs?.getString(_prefThemePreset));
     savedDeviceId = _prefs?.getString(_prefSavedDeviceId);
     savedDeviceName = _prefs?.getString(_prefSavedDeviceName);
     _notify();
@@ -310,6 +322,7 @@ class TreadmillBleController extends ChangeNotifier {
 
   void _syncClockTicker() {
     final shouldTick = isConnected &&
+        !isDemoMode &&
         telemetry.runState == TreadmillRunState.running &&
         !_session.isSoftPaused;
     if (!shouldTick) {
@@ -328,7 +341,7 @@ class TreadmillBleController extends ChangeNotifier {
   }
 
   void _syncWorkoutTimer() {
-    final shouldRun = workoutRunner.hasActivePlan && isConnected;
+    final shouldRun = workoutRunner.hasActivePlan && isConnected && !isDemoMode;
     if (!shouldRun) {
       _workoutTimer?.cancel();
       _workoutTimer = null;
@@ -497,6 +510,12 @@ class TreadmillBleController extends ChangeNotifier {
     _notify();
   }
 
+  void setThemePreset(AppThemePreset preset) {
+    themePreset = preset;
+    unawaited(_prefs?.setString(_prefThemePreset, preset.storageKey));
+    _notify();
+  }
+
   void cycleThemeMode() {
     setThemeMode(switch (themeMode) {
       ThemeMode.system => ThemeMode.dark,
@@ -544,11 +563,22 @@ class TreadmillBleController extends ChangeNotifier {
           'Free Walk',
       completedPlan: completedPlan,
     );
+    _sessionRecorded = true;
+    if (isDemoMode) {
+      _demoHistory.insert(0, record);
+      if (_demoHistory.length > _maxHistoryEntries) {
+        _demoHistory.removeRange(_maxHistoryEntries, _demoHistory.length);
+      }
+      _log(
+        'INFO',
+        'Demo: saved walk (${WorkoutRunner.formatDuration(duration)})',
+      );
+      return;
+    }
     workoutHistory.insert(0, record);
     if (workoutHistory.length > _maxHistoryEntries) {
       workoutHistory.removeRange(_maxHistoryEntries, workoutHistory.length);
     }
-    _sessionRecorded = true;
     unawaited(
       _prefs?.setString(
         _prefWorkoutHistory,
@@ -562,6 +592,11 @@ class TreadmillBleController extends ChangeNotifier {
   }
 
   void deleteHistoryEntry(String id) {
+    if (isDemoMode) {
+      _demoHistory.removeWhere((r) => r.id == id);
+      _notify();
+      return;
+    }
     workoutHistory.removeWhere((r) => r.id == id);
     unawaited(
       _prefs?.setString(
@@ -573,10 +608,245 @@ class TreadmillBleController extends ChangeNotifier {
   }
 
   void clearHistory() {
+    if (isDemoMode) {
+      _demoHistory.clear();
+      _log('INFO', 'Demo: cleared preview history');
+      _notify();
+      return;
+    }
     workoutHistory.clear();
     unawaited(_prefs?.remove(_prefWorkoutHistory));
     _log('INFO', 'Cleared workout history');
     _notify();
+  }
+
+  String exportHistoryCsv() => WorkoutSessionRecord.toCsv(visibleHistory);
+
+  Future<void> copyHistoryCsvToClipboard() async {
+    await Clipboard.setData(ClipboardData(text: exportHistoryCsv()));
+    _log('INFO', 'Copied workout history CSV to clipboard');
+    _notify();
+  }
+
+  // MARK: - Demo / Preview Mode
+
+  Future<void> enterDemoMode({
+    bool startRunning = false,
+    WorkoutPlan? activePlan,
+    int initialElapsedSeconds = 0,
+    double? initialSpeedKmh,
+    bool tickTimer = true,
+  }) async {
+    if (isConnected && !isDemoMode) {
+      await disconnect();
+    }
+    _cancelTimers();
+    _userDisconnected = false;
+    isDemoMode = true;
+    isConnected = true;
+    isConnecting = false;
+    isReconnecting = false;
+    lastError = null;
+    connectedDeviceName = 'Demo Walking Pad';
+    availableProtocols = [TreadmillProtocol.fitShow, TreadmillProtocol.ftms];
+    activeProtocol = TreadmillProtocol.fitShow;
+    speedRange = const SpeedRange(minKmh: 1.0, maxKmh: 6.0, incrementKmh: 0.1);
+    targetSpeedKmh = speedRange.clamp(initialSpeedKmh ?? 3.2);
+    _session.reset();
+    _resetSessionRecordTracking();
+
+    final now = DateTime.now();
+    _demoHistory = [
+      WorkoutSessionRecord(
+        id: 'demo_1',
+        startedAt: now.subtract(const Duration(hours: 3)),
+        endedAt: now.subtract(const Duration(hours: 2, minutes: 30)),
+        durationSeconds: 1800,
+        distanceMeters: 2150,
+        calories: 118,
+        avgSpeedKmh: 4.3,
+        maxSpeedKmh: 5.0,
+        workoutName: '30 min Pyramid Walk',
+        completedPlan: true,
+      ),
+      WorkoutSessionRecord(
+        id: 'demo_2',
+        startedAt: now.subtract(const Duration(days: 1, hours: 2)),
+        endedAt: now.subtract(const Duration(days: 1, hours: 1, minutes: 40)),
+        durationSeconds: 1200,
+        distanceMeters: 1240,
+        calories: 68,
+        avgSpeedKmh: 3.7,
+        maxSpeedKmh: 4.5,
+        workoutName: '20 min Interval Walk',
+        completedPlan: true,
+      ),
+      WorkoutSessionRecord(
+        id: 'demo_3',
+        startedAt: now.subtract(const Duration(days: 2, hours: 5)),
+        endedAt: now.subtract(const Duration(days: 2, hours: 4, minutes: 20)),
+        durationSeconds: 2400,
+        distanceMeters: 2400,
+        calories: 132,
+        avgSpeedKmh: 3.6,
+        maxSpeedKmh: 4.0,
+        workoutName: 'Free Walk',
+      ),
+      WorkoutSessionRecord(
+        id: 'demo_4',
+        startedAt: now.subtract(const Duration(days: 3, hours: 4)),
+        endedAt: now.subtract(const Duration(days: 3, hours: 3, minutes: 30)),
+        durationSeconds: 1800,
+        distanceMeters: 1650,
+        calories: 91,
+        avgSpeedKmh: 3.3,
+        maxSpeedKmh: 3.5,
+        workoutName: '30 min Steady Walk',
+        completedPlan: true,
+      ),
+      WorkoutSessionRecord(
+        id: 'demo_5',
+        startedAt: now.subtract(const Duration(days: 5, hours: 6)),
+        endedAt: now.subtract(const Duration(days: 5, hours: 5, minutes: 45)),
+        durationSeconds: 900,
+        distanceMeters: 780,
+        calories: 43,
+        avgSpeedKmh: 3.1,
+        maxSpeedKmh: 3.6,
+        workoutName: '15 min Timer',
+        completedPlan: true,
+      ),
+      WorkoutSessionRecord(
+        id: 'demo_6',
+        startedAt: now.subtract(const Duration(days: 6, hours: 3)),
+        endedAt: now.subtract(const Duration(days: 6, hours: 2, minutes: 25)),
+        durationSeconds: 2100,
+        distanceMeters: 1960,
+        calories: 108,
+        avgSpeedKmh: 3.4,
+        maxSpeedKmh: 4.2,
+        workoutName: 'Free Walk',
+      ),
+    ];
+
+    readableCharacteristics = {
+      '180A/2A29': '"Demo Fitness" (44 65 6D 6F)',
+      '180A/2A24': '"WalkingPad Pro"',
+      '1826/2ACC': 'machine=0x00001604 target=0x00000001 [SpeedTarget]',
+    };
+    discoveredGatt = const [
+      GattServiceInfo(
+        uuid: 'FFF0',
+        characteristics: [
+          GattCharacteristicInfo(uuid: 'FFF1', properties: ['notify']),
+          GattCharacteristicInfo(uuid: 'FFF2', properties: ['writeNoResp']),
+          GattCharacteristicInfo(uuid: 'FFF3', properties: ['read']),
+        ],
+      ),
+      GattServiceInfo(
+        uuid: '1826',
+        characteristics: [
+          GattCharacteristicInfo(uuid: '2ACD', properties: ['notify']),
+          GattCharacteristicInfo(uuid: '2AD4', properties: ['read']),
+          GattCharacteristicInfo(uuid: '2AD9', properties: ['write', 'indicate']),
+        ],
+      ),
+    ];
+
+    if (activePlan != null) {
+      workoutRunner.load(activePlan);
+      if (initialElapsedSeconds > 0) {
+        workoutRunner.fastForward(initialElapsedSeconds);
+      }
+      if (!activePlan.isSingleTimer && workoutRunner.currentSegment != null && initialSpeedKmh == null) {
+        targetSpeedKmh = speedRange.clamp(workoutRunner.currentSegment!.speedKmh);
+      }
+    } else {
+      workoutRunner.clear();
+    }
+
+    if (startRunning) {
+      final elapsed = initialElapsedSeconds > 0 ? initialElapsedSeconds : 0;
+      final distMeters = (targetSpeedKmh / 3.6) * elapsed;
+      final kcal = (distMeters * 0.055).round();
+      _sessionStartedAt = now.subtract(Duration(seconds: elapsed));
+      _sessionMaxSpeedKmh = targetSpeedKmh;
+      _sessionSpeedSum = targetSpeedKmh;
+      _sessionSpeedSamples = 1;
+      _sessionWorkoutName = workoutRunner.activePlan?.name ?? 'Free Walk';
+      telemetry = _session.applyTelemetry(
+        TreadmillTelemetry(
+          runState: TreadmillRunState.running,
+          speedKmh: targetSpeedKmh,
+          elapsedSeconds: elapsed,
+          distanceMeters: distMeters,
+          calories: kcal,
+        ),
+        now: now,
+      );
+      if (tickTimer) {
+        _startDemoTimer();
+      }
+    } else {
+      telemetry = const TreadmillTelemetry();
+    }
+
+    _log('INFO', 'Entered Demo Mode (no hardware required)');
+    _notify();
+  }
+
+  void exitDemoMode() {
+    if (!isDemoMode) return;
+    _demoTimer?.cancel();
+    _demoTimer = null;
+    isDemoMode = false;
+    _demoHistory = [];
+    _log('INFO', 'Exited Demo Mode');
+    _resetConnectionState();
+  }
+
+  void _startDemoTimer() {
+    _demoTimer?.cancel();
+    _demoTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_disposed || !isDemoMode || telemetry.runState != TreadmillRunState.running) {
+        return;
+      }
+      final nextSpeed = targetSpeedKmh;
+      final nextElapsed = telemetry.elapsedSeconds + 1;
+      final nextDist = telemetry.distanceMeters + (nextSpeed / 3.6);
+      final nextKcal = (nextDist * 0.055).round();
+      _sessionSpeedSum += nextSpeed;
+      _sessionSpeedSamples++;
+      if (nextSpeed > _sessionMaxSpeedKmh) {
+        _sessionMaxSpeedKmh = nextSpeed;
+      }
+      telemetry = _session.applyTelemetry(
+        TreadmillTelemetry(
+          runState: TreadmillRunState.running,
+          speedKmh: nextSpeed,
+          elapsedSeconds: nextElapsed,
+          distanceMeters: nextDist,
+          calories: nextKcal,
+        ),
+      );
+      if (workoutRunner.hasActivePlan) {
+        final res = workoutRunner.tick(isBeltRunning: true);
+        if (res.event == WorkoutTickEvent.segmentChanged && res.newSegment != null) {
+          targetSpeedKmh = speedRange.clamp(res.newSegment!.speedKmh);
+          HapticFeedback.mediumImpact();
+          _log(
+            'INFO',
+            'Demo interval → ${res.newSegment!.label} (${targetSpeedKmh.toStringAsFixed(1)} km/h)',
+          );
+        } else if (res.event == WorkoutTickEvent.completed) {
+          HapticFeedback.heavyImpact();
+          _log('INFO', 'Demo workout completed');
+          unawaited(stop(preserveWorkoutCompletion: true));
+          return;
+        }
+      }
+      _notify();
+    });
   }
 
   Future<void> forgetSavedDevice() async {
@@ -620,8 +890,24 @@ class TreadmillBleController extends ChangeNotifier {
     _log('INFO', 'Started BLE scan');
     try {
       await FlutterBluePlus.startScan(timeout: const Duration(seconds: 15));
+      _triedAndroidLocationFallback = false;
     } catch (e) {
-      lastError = 'Scan error: $e';
+      final errText = e.toString().toLowerCase();
+      if (Platform.isAndroid &&
+          !_triedAndroidLocationFallback &&
+          errText.contains('location')) {
+        _triedAndroidLocationFallback = true;
+        final status = await Permission.locationWhenInUse.request();
+        if (status.isGranted) {
+          _log('INFO', 'Granted Android location permission; retrying BLE scan');
+          await startScan();
+          return;
+        }
+        lastError =
+            'Android 11 and older require Location permission for Bluetooth scanning.';
+      } else {
+        lastError = 'Scan error: $e';
+      }
       _log('ERR', 'Scan error: $e');
       _notify();
     }
@@ -754,6 +1040,10 @@ class TreadmillBleController extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
+    if (isDemoMode) {
+      exitDemoMode();
+      return;
+    }
     _recordCurrentSessionIfEligible(completedPlan: false);
     _userDisconnected = true;
     _cancelTimers();
@@ -920,6 +1210,8 @@ class TreadmillBleController extends ChangeNotifier {
     _reconnectTimer = null;
     _idleReleaseTimer?.cancel();
     _idleReleaseTimer = null;
+    _demoTimer?.cancel();
+    _demoTimer = null;
   }
 
   Future<void> _cancelNotifySubs() async {
@@ -1099,6 +1391,31 @@ class TreadmillBleController extends ChangeNotifier {
     if (!isConnected) return;
     lastError = null;
 
+    if (isDemoMode) {
+      if (_session.isSoftPaused) {
+        _session.beginResume();
+        if (_pausedResumeSpeedKmh != null) {
+          targetSpeedKmh = speedRange.clamp(_pausedResumeSpeedKmh!);
+          _pausedResumeSpeedKmh = null;
+        }
+      } else if (workoutRunner.hasActivePlan &&
+          workoutRunner.currentSegment != null &&
+          !workoutRunner.activePlan!.isSingleTimer) {
+        targetSpeedKmh = speedRange.clamp(workoutRunner.currentSegment!.speedKmh);
+      }
+      _sessionStartedAt ??= DateTime.now();
+      _sessionWorkoutName ??= workoutRunner.activePlan?.name ?? 'Free Walk';
+      _sessionRecorded = false;
+      telemetry = telemetry.copyWith(
+        runState: TreadmillRunState.running,
+        speedKmh: targetSpeedKmh,
+      );
+      _log('INFO', 'Demo: started at ${targetSpeedKmh.toStringAsFixed(1)} km/h');
+      _startDemoTimer();
+      _notify();
+      return;
+    }
+
     switch (activeProtocol) {
       case TreadmillProtocol.fitShow:
         _fitShowPauseFallbackTimer?.cancel();
@@ -1242,6 +1559,21 @@ class TreadmillBleController extends ChangeNotifier {
 
   Future<void> pause() async {
     if (!isConnected) return;
+    if (isDemoMode) {
+      _demoTimer?.cancel();
+      _demoTimer = null;
+      _pausedResumeSpeedKmh = telemetry.speedKmh >= speedRange.minKmh
+          ? telemetry.speedKmh
+          : targetSpeedKmh;
+      _session.beginSoftPause();
+      telemetry = telemetry.copyWith(
+        runState: TreadmillRunState.paused,
+        speedKmh: 0,
+      );
+      _log('INFO', 'Demo: paused');
+      _notify();
+      return;
+    }
     _fitShowStartFallbackTimer?.cancel();
     _fitShowPauseFallbackTimer?.cancel();
     _fitShowPauseFallbackTimer = null;
@@ -1360,6 +1692,21 @@ class TreadmillBleController extends ChangeNotifier {
 
   Future<void> stop({bool preserveWorkoutCompletion = false}) async {
     if (!isConnected) return;
+    if (isDemoMode) {
+      _demoTimer?.cancel();
+      _demoTimer = null;
+      _recordCurrentSessionIfEligible(completedPlan: preserveWorkoutCompletion);
+      _session.reset();
+      _resetSessionRecordTracking();
+      if (!preserveWorkoutCompletion) {
+        workoutRunner.clear();
+      }
+      _pausedResumeSpeedKmh = null;
+      telemetry = const TreadmillTelemetry(runState: TreadmillRunState.idle);
+      _log('INFO', 'Demo: stopped');
+      _notify();
+      return;
+    }
     _recordCurrentSessionIfEligible(completedPlan: preserveWorkoutCompletion);
     _pendingFtmsStart = false;
     _ftmsStartFallbackTimer?.cancel();
@@ -1407,6 +1754,13 @@ class TreadmillBleController extends ChangeNotifier {
   Future<void> setSpeed(double kmh, {bool sendToDevice = true}) async {
     final clamped = speedRange.clamp(kmh);
     targetSpeedKmh = (clamped * 10.0).round() / 10.0;
+    if (isDemoMode) {
+      if (sendToDevice && telemetry.runState == TreadmillRunState.running) {
+        telemetry = telemetry.copyWith(speedKmh: targetSpeedKmh);
+      }
+      _notify();
+      return;
+    }
     if (telemetry.runState == TreadmillRunState.starting &&
         activeProtocol == TreadmillProtocol.fitShow) {
       _fitShowPendingTargetSpeedKmh = targetSpeedKmh;

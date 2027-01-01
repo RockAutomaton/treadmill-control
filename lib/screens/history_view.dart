@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/workout_history.dart';
 import '../models/workout_plan.dart';
 import '../services/treadmill_ble_controller.dart';
+import '../theme/app_theme.dart';
 
 class HistoryView extends StatelessWidget {
   const HistoryView({super.key, required this.controller});
@@ -44,7 +45,8 @@ class HistoryView extends StatelessWidget {
           ),
           FilledButton(
             style: FilledButton.styleFrom(
-              backgroundColor: Colors.red.shade700,
+              backgroundColor:
+                  AppSemanticColors.stopRed(Theme.of(context).brightness),
               foregroundColor: Colors.white,
             ),
             onPressed: () => Navigator.of(dialogContext).pop(true),
@@ -63,7 +65,7 @@ class HistoryView extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final stats = controller.historyStats;
     final unit = controller.speedUnit;
-    final records = controller.workoutHistory;
+    final records = controller.visibleHistory;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -88,6 +90,28 @@ class HistoryView extends StatelessWidget {
                             fontWeight: FontWeight.w700,
                           ),
                     ),
+                    if (controller.isDemoMode) ...[
+                      const Spacer(),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: cs.primary.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          'DEMO DATA',
+                          style: TextStyle(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.6,
+                            color: cs.primary,
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 12),
@@ -107,6 +131,8 @@ class HistoryView extends StatelessWidget {
                     _summaryMetric(context, '${stats.weekCalories}', 'kcal'),
                   ],
                 ),
+                const SizedBox(height: 16),
+                _SevenDayBarChart(records: records),
               ],
             ),
           ),
@@ -126,13 +152,19 @@ class HistoryView extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                       ),
                 ),
-                const Spacer(),
-                Text(
-                  '${stats.totalWorkouts} walks • ${WorkoutRunner.formatDuration(stats.totalSeconds)} • ${unit.formatDistance(stats.totalDistanceMeters)} ${unit.distanceLabel}',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        fontWeight: FontWeight.w600,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      '${stats.totalWorkouts} walks • ${WorkoutRunner.formatDuration(stats.totalSeconds)} • ${unit.formatDistance(stats.totalDistanceMeters)} ${unit.distanceLabel}',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -148,12 +180,27 @@ class HistoryView extends StatelessWidget {
                   ),
             ),
             const Spacer(),
-            if (records.isNotEmpty)
+            if (records.isNotEmpty) ...[
+              TextButton.icon(
+                onPressed: () async {
+                  await controller.copyHistoryCsvToClipboard();
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('History CSV copied to clipboard'),
+                      duration: Duration(seconds: 2),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.download_outlined, size: 17),
+                label: const Text('Export CSV'),
+              ),
               TextButton.icon(
                 onPressed: () => _confirmClearAll(context),
                 icon: const Icon(Icons.delete_sweep_outlined, size: 18),
-                label: const Text('Clear All'),
+                label: const Text('Clear'),
               ),
+            ],
           ],
         ),
         const SizedBox(height: 8),
@@ -196,24 +243,30 @@ class HistoryView extends StatelessWidget {
   Widget _summaryMetric(BuildContext context, String value, String label) {
     final cs = Theme.of(context).colorScheme;
     return Expanded(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            value,
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w800,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-            overflow: TextOverflow.ellipsis,
-          ),
-          Text(
-            label,
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: cs.onSurfaceVariant,
-                ),
-          ),
-        ],
+      child: Padding(
+        padding: const EdgeInsets.only(right: 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                value,
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+              ),
+            ),
+            Text(
+              label,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: cs.onSurfaceVariant,
+                  ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -255,15 +308,15 @@ class HistoryView extends StatelessWidget {
                                 vertical: 2,
                               ),
                               decoration: BoxDecoration(
-                                color: const Color(0xFF2CC58B).withValues(alpha: 0.18),
+                                color: cs.primary.withValues(alpha: 0.16),
                                 borderRadius: BorderRadius.circular(6),
                               ),
-                              child: const Text(
+                              child: Text(
                                 'Completed',
                                 style: TextStyle(
                                   fontSize: 10,
                                   fontWeight: FontWeight.w700,
-                                  color: Color(0xFF2CC58B),
+                                  color: cs.primary,
                                 ),
                               ),
                             ),
@@ -347,15 +400,102 @@ class HistoryView extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 2),
-          Text(
-            value,
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-            overflow: TextOverflow.ellipsis,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+            ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _SevenDayBarChart extends StatelessWidget {
+  const _SevenDayBarChart({required this.records});
+
+  final List<WorkoutSessionRecord> records;
+
+  static const List<String> _weekdayLabels = [
+    'M', 'T', 'W', 'T', 'F', 'S', 'S',
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+
+    final days = List.generate(7, (i) => today.subtract(Duration(days: 6 - i)));
+    final minutesByDay = List<int>.filled(7, 0);
+
+    for (final r in records) {
+      final d = DateTime(r.startedAt.year, r.startedAt.month, r.startedAt.day);
+      final diff = today.difference(d).inDays;
+      if (diff >= 0 && diff < 7) {
+        minutesByDay[6 - diff] += (r.durationSeconds / 60.0).round();
+      }
+    }
+
+    final maxMinutes = minutesByDay.fold<int>(0, (m, v) => v > m ? v : m);
+    final chartMax = maxMinutes < 15 ? 15 : maxMinutes;
+
+    return SizedBox(
+      height: 82,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: List.generate(7, (i) {
+          final mins = minutesByDay[i];
+          final isToday = i == 6;
+          final fraction = mins > 0 ? (mins / chartMax).clamp(0.14, 1.0) : 0.0;
+          final barHeight = mins > 0 ? 40.0 * fraction : 4.0;
+          final weekday = _weekdayLabels[days[i].weekday - 1];
+
+          return Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                Text(
+                  mins > 0 ? '${mins}m' : '',
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w700,
+                    color: isToday ? cs.primary : cs.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Container(
+                  width: 18,
+                  height: barHeight,
+                  decoration: BoxDecoration(
+                    color: mins > 0
+                        ? (isToday
+                            ? cs.primary
+                            : cs.primary.withValues(alpha: 0.45))
+                        : cs.onSurface.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  weekday,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: isToday ? FontWeight.w800 : FontWeight.w500,
+                    color: isToday ? cs.primary : cs.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          );
+        }),
       ),
     );
   }

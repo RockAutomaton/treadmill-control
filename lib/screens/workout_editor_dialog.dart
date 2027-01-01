@@ -166,6 +166,7 @@ class _WorkoutEditorDialogState extends State<WorkoutEditorDialog> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       title: Text(
         widget.initialPlan == null ? 'New Interval Workout' : 'Edit Workout',
       ),
@@ -269,55 +270,68 @@ class _WorkoutEditorDialogState extends State<WorkoutEditorDialog> {
                         ],
                       ),
                       const SizedBox(height: 10),
-                      Row(
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        alignment: WrapAlignment.spaceBetween,
                         children: [
-                          SizedBox(
-                            width: 68,
-                            child: TextField(
-                              controller: seg.minutesController,
-                              keyboardType: TextInputType.number,
-                              onChanged: (_) => setState(() {}),
-                              decoration: const InputDecoration(
-                                labelText: 'Min',
-                                isDense: true,
-                                border: OutlineInputBorder(),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SizedBox(
+                                width: 68,
+                                child: TextField(
+                                  controller: seg.minutesController,
+                                  keyboardType: TextInputType.number,
+                                  onChanged: (_) => setState(() {}),
+                                  decoration: const InputDecoration(
+                                    labelText: 'Min',
+                                    isDense: true,
+                                    border: OutlineInputBorder(),
+                                  ),
+                                ),
                               ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          SizedBox(
-                            width: 68,
-                            child: TextField(
-                              controller: seg.secondsController,
-                              keyboardType: TextInputType.number,
-                              onChanged: (_) => setState(() {}),
-                              decoration: const InputDecoration(
-                                labelText: 'Sec',
-                                isDense: true,
-                                border: OutlineInputBorder(),
+                              const SizedBox(width: 8),
+                              SizedBox(
+                                width: 68,
+                                child: TextField(
+                                  controller: seg.secondsController,
+                                  keyboardType: TextInputType.number,
+                                  onChanged: (_) => setState(() {}),
+                                  decoration: const InputDecoration(
+                                    labelText: 'Sec',
+                                    isDense: true,
+                                    border: OutlineInputBorder(),
+                                  ),
+                                ),
                               ),
-                            ),
+                            ],
                           ),
-                          const Spacer(),
-                          IconButton.filledTonal(
-                            onPressed: () => _adjustSpeed(seg, -0.5),
-                            icon: const Icon(Icons.remove_rounded, size: 18),
-                            visualDensity: VisualDensity.compact,
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 6),
-                            child: Text(
-                              '${displaySpeed.toStringAsFixed(1)} ${widget.speedUnit.label}',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w700,
-                                fontFeatures: [FontFeature.tabularFigures()],
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton.filledTonal(
+                                onPressed: () => _adjustSpeed(seg, -0.5),
+                                icon: const Icon(Icons.remove_rounded, size: 18),
+                                visualDensity: VisualDensity.compact,
                               ),
-                            ),
-                          ),
-                          IconButton.filledTonal(
-                            onPressed: () => _adjustSpeed(seg, 0.5),
-                            icon: const Icon(Icons.add_rounded, size: 18),
-                            visualDensity: VisualDensity.compact,
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 6),
+                                child: Text(
+                                  '${displaySpeed.toStringAsFixed(1)} ${widget.speedUnit.label}',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontFeatures: [FontFeature.tabularFigures()],
+                                  ),
+                                ),
+                              ),
+                              IconButton.filledTonal(
+                                onPressed: () => _adjustSpeed(seg, 0.5),
+                                icon: const Icon(Icons.add_rounded, size: 18),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                            ],
                           ),
                         ],
                       ),
