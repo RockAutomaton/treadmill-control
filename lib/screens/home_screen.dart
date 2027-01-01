@@ -801,7 +801,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
             Text(
-              'Target: ${displayTarget.toStringAsFixed(1)} ${ble.speedUnit.label}',
+              '${ble.telemetry.runState == TreadmillRunState.running ? 'Target' : 'Start speed'}: ${displayTarget.toStringAsFixed(1)} ${ble.speedUnit.label}',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: cs.onSurfaceVariant,
                     fontFeatures: const [FontFeature.tabularFigures()],
@@ -948,6 +948,16 @@ class _HomeScreenState extends State<HomeScreen> {
                     max: maxDisplay,
                     onChanged: ble.isConnected
                         ? (v) {
+                            final rounded = (v * 10.0).round() / 10.0;
+                            ble.setSpeed(
+                              ble.speedUnit.toKmh(rounded),
+                              sendToDevice: false,
+                            );
+                          }
+                        : null,
+                    onChangeEnd: ble.isConnected
+                        ? (v) {
+                            HapticFeedback.selectionClick();
                             final rounded = (v * 10.0).round() / 10.0;
                             ble.setSpeed(ble.speedUnit.toKmh(rounded));
                           }

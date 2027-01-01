@@ -1035,11 +1035,19 @@ class TreadmillBleController extends ChangeNotifier {
     }
   }
 
-  Future<void> setSpeed(double kmh) async {
+  Future<void> setSpeed(double kmh, {bool sendToDevice = true}) async {
     final clamped = speedRange.clamp(kmh);
     targetSpeedKmh = (clamped * 10.0).round() / 10.0;
+    if (telemetry.runState == TreadmillRunState.starting &&
+        activeProtocol == TreadmillProtocol.fitShow) {
+      _fitShowPendingTargetSpeedKmh = targetSpeedKmh;
+    }
     _notify();
-    if (!isConnected) return;
+    if (!sendToDevice ||
+        !isConnected ||
+        telemetry.runState != TreadmillRunState.running) {
+      return;
+    }
 
     switch (activeProtocol) {
       case TreadmillProtocol.fitShow:
