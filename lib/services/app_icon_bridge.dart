@@ -9,7 +9,7 @@ class AppIconBridge {
   const AppIconBridge._();
 
   static const MethodChannel _channel =
-      MethodChannel('treadmill_control/app_icon');
+      MethodChannel('rolla/app_icon');
 
   static Future<void> applyThemeIcon(AppThemePreset preset) async {
     if (kIsWeb) return;

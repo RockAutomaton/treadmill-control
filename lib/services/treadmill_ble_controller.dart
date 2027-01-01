@@ -3022,7 +3022,7 @@ class TreadmillBleController extends ChangeNotifier {
 
   String buildDiagnosticsReport() {
     final buf = StringBuffer();
-    buf.writeln('=== Treadmill Control (Flutter) Diagnostics ===');
+    buf.writeln('=== Rolla Diagnostics ===');
     buf.writeln(
       connectedDisplayName != null &&
               connectedDeviceName != null &&

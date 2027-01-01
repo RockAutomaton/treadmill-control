@@ -6,17 +6,17 @@ import 'theme/app_theme.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const TreadmillControlApp());
+  runApp(const RollaApp());
 }
 
-class TreadmillControlApp extends StatefulWidget {
-  const TreadmillControlApp({super.key});
+class RollaApp extends StatefulWidget {
+  const RollaApp({super.key});
 
   @override
-  State<TreadmillControlApp> createState() => _TreadmillControlAppState();
+  State<RollaApp> createState() => _RollaAppState();
 }
 
-class _TreadmillControlAppState extends State<TreadmillControlApp>
+class _RollaAppState extends State<RollaApp>
     with WidgetsBindingObserver {
   late final TreadmillBleController _controller;
 
@@ -46,7 +46,7 @@ class _TreadmillControlAppState extends State<TreadmillControlApp>
       builder: (context, themeState, _) {
         final (mode, preset) = themeState;
         return MaterialApp(
-          title: 'Treadmill Control',
+          title: 'Rolla',
           debugShowCheckedModeBanner: false,
           theme: preset.buildTheme(Brightness.light),
           darkTheme: preset.buildTheme(Brightness.dark),

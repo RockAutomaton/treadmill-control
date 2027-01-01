@@ -7,7 +7,7 @@
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
 
     <application
-        android:label="Treadmill Control"
+        android:label="Rolla"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
@@ -31,7 +31,7 @@
             android:enabled="true"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_emerald"
-            android:label="Treadmill Control"
+            android:label="Rolla"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
@@ -44,7 +44,7 @@
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_ocean"
-            android:label="Treadmill Control"
+            android:label="Rolla"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
@@ -57,7 +57,7 @@
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_amber"
-            android:label="Treadmill Control"
+            android:label="Rolla"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
@@ -70,7 +70,7 @@
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_violet"
-            android:label="Treadmill Control"
+            android:label="Rolla"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
@@ -83,7 +83,7 @@
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_volt"
-            android:label="Treadmill Control"
+            android:label="Rolla"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
@@ -96,7 +96,7 @@
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_oled"
-            android:label="Treadmill Control"
+            android:label="Rolla"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>

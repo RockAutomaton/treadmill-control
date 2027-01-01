@@ -208,7 +208,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         const SizedBox(width: 10),
                         const Flexible(
                           child: Text(
-                            'Treadmill Control',
+                            'Rolla',
                             style: TextStyle(fontWeight: FontWeight.w700),
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -560,7 +560,7 @@ class _HomeScreenState extends State<HomeScreen> {
             Expanded(
               child: Text(
                 isUnauthorized
-                    ? 'Bluetooth permission is denied. Enable Bluetooth access for Treadmill Control in Settings.'
+                    ? 'Bluetooth permission is denied. Enable Bluetooth access for Rolla in Settings.'
                     : 'Bluetooth is turned off. Turn on Bluetooth to scan for your treadmill.',
               ),
             ),

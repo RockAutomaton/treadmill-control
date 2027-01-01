@@ -8,7 +8,7 @@ class MenuBarBridge {
   MenuBarBridge();
 
   static const MethodChannel _channel =
-      MethodChannel('treadmill_control/menubar');
+      MethodChannel('rolla/menubar');
 
   String _lastSignature = '';
 

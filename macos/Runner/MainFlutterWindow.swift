@@ -19,7 +19,7 @@ private final class TreadmillMenuBarController {
     self.window = window
     self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     self.channel = FlutterMethodChannel(
-      name: "treadmill_control/menubar",
+      name: "rolla/menubar",
       binaryMessenger: messenger
     )
 
@@ -44,7 +44,7 @@ private final class TreadmillMenuBarController {
     menu.addItem(.separator())
 
     let openItem = NSMenuItem(
-      title: "Open Treadmill Control",
+      title: "Open Rolla",
       action: #selector(onOpenWindow),
       keyEquivalent: ""
     )
@@ -52,7 +52,7 @@ private final class TreadmillMenuBarController {
     menu.addItem(openItem)
 
     let quitItem = NSMenuItem(
-      title: "Quit Treadmill Control",
+      title: "Quit Rolla",
       action: #selector(NSApplication.terminate(_:)),
       keyEquivalent: "q"
     )
@@ -76,7 +76,7 @@ private final class TreadmillMenuBarController {
   private func applyIcon(titleSuffix: String?) {
     guard let button = statusItem.button else { return }
     if #available(macOS 11.0, *),
-       let img = NSImage(systemSymbolName: "figure.walk", accessibilityDescription: "Treadmill Control") {
+       let img = NSImage(systemSymbolName: "figure.walk", accessibilityDescription: "Rolla") {
       img.isTemplate = true
       button.image = img
       button.imagePosition = titleSuffix == nil ? .imageOnly : .imageLeft
@@ -155,7 +155,7 @@ class MainFlutterWindow: NSWindow {
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
     self.contentViewController = flutterViewController
-    self.title = "Treadmill Control"
+    self.title = "Rolla"
     self.isReleasedWhenClosed = false
     self.minSize = NSSize(width: 480, height: 600)
 
@@ -176,7 +176,7 @@ class MainFlutterWindow: NSWindow {
     )
 
     let iconChannel = FlutterMethodChannel(
-      name: "treadmill_control/app_icon",
+      name: "rolla/app_icon",
       binaryMessenger: flutterViewController.engine.binaryMessenger
     )
     iconChannel.setMethodCallHandler { call, result in

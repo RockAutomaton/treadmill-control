@@ -1,4 +1,4 @@
-# Contributing to Treadmill Control
+# Contributing to Rolla
 
 Thanks for helping make vendor-free treadmill control better!
 
@@ -9,10 +9,10 @@ Thanks for helping make vendor-free treadmill control better!
   - `fitshow_protocol.dart` (`0xFFF0`)
   - `ftms_protocol.dart` (`0x1826`)
   - `kingsmith_protocol.dart` (`0xFE00`)
-- `lib/services/` — `TreadmillBleController` (BLE scanning, auto-reconnect, Demo Mode, workout timer runner, persistence).
+- `lib/services/` — `TreadmillBleController` (BLE scanning, auto-reconnect, workout timer runner, persistence).
 - `lib/theme/` — Curated Material 3 color themes (`AppThemePreset`) and semantic safety colors.
 - `lib/screens/` — Responsive mobile & desktop UI screens.
-- `test/` — Unit tests for protocols, helpers, themes, session tracking, plans, history, and Demo Mode.
+- `test/` — Unit and widget tests for protocols, helpers, themes, session tracking, plans, and history.
 - `tool/` — Screenshot generator (`tool/generate_screenshots_test.dart`).
 
 ## Local Verification

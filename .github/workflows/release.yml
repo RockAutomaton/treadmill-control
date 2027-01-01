@@ -25,11 +25,11 @@ jobs:
       - run: flutter test
       - run: flutter build apk --release
       - name: Rename APK
-        run: cp build/app/outputs/flutter-apk/app-release.apk TreadmillControl-android.apk
+        run: cp build/app/outputs/flutter-apk/app-release.apk Rolla-android.apk
       - uses: actions/upload-artifact@v4
         with:
           name: release-android
-          path: TreadmillControl-android.apk
+          path: Rolla-android.apk
 
   build-macos:
     runs-on: macos-latest
@@ -44,11 +44,11 @@ jobs:
       - name: Zip macOS app bundle
         run: |
           cd build/macos/Build/Products/Release
-          zip -r -y "$GITHUB_WORKSPACE/TreadmillControl-macos.zip" treadmill_control.app
+          zip -r -y "$GITHUB_WORKSPACE/Rolla-macos.zip" Rolla.app
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos
-          path: TreadmillControl-macos.zip
+          path: Rolla-macos.zip
 
   publish-release:
     needs: [build-android, build-macos]
@@ -62,5 +62,5 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            artifacts/TreadmillControl-android.apk
-            artifacts/TreadmillControl-macos.zip
+            artifacts/Rolla-android.apk
+            artifacts/Rolla-macos.zip

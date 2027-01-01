@@ -52,9 +52,9 @@ class WorkoutExport {
     if (singleWalk) {
       final hh = dt.hour.toString().padLeft(2, '0');
       final min = dt.minute.toString().padLeft(2, '0');
-      return 'treadmill-walk-$yyyy-$mm-$dd-$hh$min.${format.extension}';
+      return 'rolla-walk-$yyyy-$mm-$dd-$hh$min.${format.extension}';
     }
-    return 'treadmill-history-$yyyy-$mm-$dd.${format.extension}';
+    return 'rolla-history-$yyyy-$mm-$dd.${format.extension}';
   }
 
   static String formatRecords(
@@ -74,7 +74,7 @@ class WorkoutExport {
     DateTime? exportedAt,
   }) {
     final payload = <String, dynamic>{
-      'app': 'Treadmill Control',
+      'app': 'Rolla',
       'schemaVersion': schemaVersion,
       'exportedAt': (exportedAt ?? DateTime.now()).toUtc().toIso8601String(),
       'workouts': records.map((r) => r.toJson()).toList(),

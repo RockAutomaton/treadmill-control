@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/icon/app_icon.png" width="120" alt="Treadmill Control logo" />
+  <img src="assets/icon/app_icon.png" width="120" alt="Rolla logo" />
 </p>
 
-# Treadmill Control
+# Rolla
 
 A clean, privacy-first, cross-platform **Flutter** app to start, pause, stop, and control Bluetooth treadmills and under-desk walking pads without invasive vendor apps.
 
@@ -87,7 +87,7 @@ flutter build macos --release
 open ios/Runner.xcworkspace
 ```
 
-> **macOS note:** Unsigned locally built or CI-downloaded macOS apps may trigger Gatekeeper on first launch. Right-click the app and choose **Open**, or run `xattr -dr com.apple.quarantine TreadmillControl.app`.
+> **macOS note:** Unsigned locally built or CI-downloaded macOS apps may trigger Gatekeeper on first launch. Right-click the app and choose **Open**, or run `xattr -dr com.apple.quarantine Rolla.app`.
 
 ## Connection Tips
 

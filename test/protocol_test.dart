@@ -1,21 +1,21 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:treadmill_control/models/daily_goal.dart';
-import 'package:treadmill_control/models/device_profile.dart';
-import 'package:treadmill_control/models/treadmill_types.dart';
-import 'package:treadmill_control/models/workout_export.dart';
-import 'package:treadmill_control/models/workout_history.dart';
-import 'package:treadmill_control/models/workout_plan.dart';
-import 'package:treadmill_control/models/workout_session_tracker.dart';
-import 'package:treadmill_control/protocols/domyos_protocol.dart';
-import 'package:treadmill_control/protocols/fitshow_protocol.dart';
-import 'package:treadmill_control/protocols/ftms_protocol.dart';
-import 'package:treadmill_control/protocols/kingsmith_protocol.dart';
-import 'package:treadmill_control/protocols/protocol_registry.dart';
-import 'package:treadmill_control/protocols/serial_ffe0_protocol.dart';
-import 'package:treadmill_control/protocols/sole_protocol.dart';
-import 'package:treadmill_control/services/treadmill_ble_controller.dart';
-import 'package:treadmill_control/theme/app_theme.dart';
+import 'package:rolla/models/daily_goal.dart';
+import 'package:rolla/models/device_profile.dart';
+import 'package:rolla/models/treadmill_types.dart';
+import 'package:rolla/models/workout_export.dart';
+import 'package:rolla/models/workout_history.dart';
+import 'package:rolla/models/workout_plan.dart';
+import 'package:rolla/models/workout_session_tracker.dart';
+import 'package:rolla/protocols/domyos_protocol.dart';
+import 'package:rolla/protocols/fitshow_protocol.dart';
+import 'package:rolla/protocols/ftms_protocol.dart';
+import 'package:rolla/protocols/kingsmith_protocol.dart';
+import 'package:rolla/protocols/protocol_registry.dart';
+import 'package:rolla/protocols/serial_ffe0_protocol.dart';
+import 'package:rolla/protocols/sole_protocol.dart';
+import 'package:rolla/services/treadmill_ble_controller.dart';
+import 'package:rolla/theme/app_theme.dart';
 
 void main() {
   group('FitShowProtocol', () {
@@ -826,7 +826,7 @@ void main() {
           WorkoutExportFormat.csv,
           now: DateTime(2027, 1, 6),
         ),
-        'treadmill-history-2027-01-06.csv',
+        'rolla-history-2027-01-06.csv',
       );
       expect(
         WorkoutExport.filenameFor(
@@ -834,7 +834,7 @@ void main() {
           now: DateTime(2027, 1, 6, 7, 15),
           singleWalk: true,
         ),
-        'treadmill-walk-2027-01-06-0715.tcx',
+        'rolla-walk-2027-01-06-0715.tcx',
       );
 
       // JSON backup round-trip (wrapped format)

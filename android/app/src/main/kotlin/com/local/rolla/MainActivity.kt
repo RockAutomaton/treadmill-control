@@ -1,4 +1,4 @@
-package com.local.treadmill_control
+package com.local.rolla
 
 import android.content.ComponentName
 import android.content.pm.PackageManager
@@ -7,15 +7,15 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
-    private val iconChannelName = "treadmill_control/app_icon"
+    private val iconChannelName = "rolla/app_icon"
 
     private val aliasMap = mapOf(
-        "emerald" to "com.local.treadmill_control.LauncherEmerald",
-        "ocean" to "com.local.treadmill_control.LauncherOcean",
-        "amber" to "com.local.treadmill_control.LauncherAmber",
-        "violet" to "com.local.treadmill_control.LauncherViolet",
-        "volt" to "com.local.treadmill_control.LauncherVolt",
-        "oled" to "com.local.treadmill_control.LauncherOled",
+        "emerald" to "com.local.rolla.LauncherEmerald",
+        "ocean" to "com.local.rolla.LauncherOcean",
+        "amber" to "com.local.rolla.LauncherAmber",
+        "violet" to "com.local.rolla.LauncherViolet",
+        "volt" to "com.local.rolla.LauncherVolt",
+        "oled" to "com.local.rolla.LauncherOled",
     )
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {

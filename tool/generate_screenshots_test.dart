@@ -5,13 +5,13 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:treadmill_control/models/treadmill_types.dart';
-import 'package:treadmill_control/models/workout_history.dart';
-import 'package:treadmill_control/models/workout_plan.dart';
-import 'package:treadmill_control/screens/home_screen.dart';
-import 'package:treadmill_control/screens/settings_sheet.dart';
-import 'package:treadmill_control/services/treadmill_ble_controller.dart';
-import 'package:treadmill_control/theme/app_theme.dart';
+import 'package:rolla/models/treadmill_types.dart';
+import 'package:rolla/models/workout_history.dart';
+import 'package:rolla/models/workout_plan.dart';
+import 'package:rolla/screens/home_screen.dart';
+import 'package:rolla/screens/settings_sheet.dart';
+import 'package:rolla/services/treadmill_ble_controller.dart';
+import 'package:rolla/theme/app_theme.dart';
 
 String _resolveFlutterRoot() {
   final env = Platform.environment['FLUTTER_ROOT'];

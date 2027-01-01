@@ -1,13 +1,13 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:treadmill_control/models/treadmill_types.dart';
-import 'package:treadmill_control/models/workout_history.dart';
-import 'package:treadmill_control/screens/history_view.dart';
-import 'package:treadmill_control/screens/home_screen.dart';
-import 'package:treadmill_control/screens/settings_sheet.dart';
-import 'package:treadmill_control/screens/workout_editor_dialog.dart';
-import 'package:treadmill_control/services/treadmill_ble_controller.dart';
+import 'package:rolla/models/treadmill_types.dart';
+import 'package:rolla/models/workout_history.dart';
+import 'package:rolla/screens/history_view.dart';
+import 'package:rolla/screens/home_screen.dart';
+import 'package:rolla/screens/settings_sheet.dart';
+import 'package:rolla/screens/workout_editor_dialog.dart';
+import 'package:rolla/services/treadmill_ble_controller.dart';
 
 void main() {
   testWidgets('HomeScreen renders Walk/Workouts/History tabs and 0.0 gauge min label', (tester) async {

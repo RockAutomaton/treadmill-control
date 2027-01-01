@@ -535,7 +535,7 @@ class SettingsScreen extends StatelessWidget {
                       const SizedBox(height: 22),
                       Center(
                         child: Text(
-                          'Treadmill Control v1.2.0 • 100% local, zero tracking • MIT License',
+                          'Rolla v1.2.0 • 100% local, zero tracking • MIT License',
                           textAlign: TextAlign.center,
                           style: Theme.of(context).textTheme.bodySmall?.copyWith(
                                 color: cs.onSurfaceVariant,

@@ -76,7 +76,7 @@ class HistoryView extends StatelessWidget {
         mimeType: format.mimeType,
         subject: isSingle
             ? subset.first.workoutName
-            : 'Treadmill Control History',
+            : 'Rolla History',
         shareOrigin: shareOrigin,
       );
       if (result.saved && result.message != null && context.mounted) {

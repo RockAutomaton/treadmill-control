@@ -1,6 +1,6 @@
 # Treadmill Compatibility Matrix
 
-Treadmill Control supports 6 BLE protocol families via a modular `ProtocolRegistry` and per-device quirk profiles.
+Rolla supports 6 BLE protocol families via a modular `ProtocolRegistry` and per-device quirk profiles.
 
 | Protocol | Service UUID | Typical Brands / Models | Speed | Pause | Incline | Status |
 | --- | --- | --- | :---: | :---: | :---: | --- |
@@ -21,7 +21,7 @@ If your treadmill connects but behaves slightly oddly, open **Settings & Diagnos
 
 ### Helping Add Your Treadmill
 
-1. Connect to your treadmill inside **Treadmill Control**.
+1. Connect to your treadmill inside **Rolla**.
 2. Open **Settings & Diagnostics → Record Remote (15s)**.
 3. Press **Start → Speed+ → Speed− → Pause/Stop** on your physical remote during the 15-second capture.
 4. The annotated hex capture is automatically copied to your clipboard.
