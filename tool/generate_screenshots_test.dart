@@ -95,10 +95,10 @@ Future<void> _setSurface(
   addTearDown(tester.view.resetDevicePixelRatio);
 }
 
-Future<void> _precacheLogo(WidgetTester tester) async {
+Future<void> _precacheLogo(WidgetTester tester, String assetPath) async {
   final ctx = tester.element(find.byType(MaterialApp));
   await tester.runAsync(() async {
-    await precacheImage(const AssetImage('assets/icon/app_icon.png'), ctx);
+    await precacheImage(AssetImage(assetPath), ctx);
   });
 }
 
@@ -128,7 +128,7 @@ void main() {
         brightness: Brightness.dark,
       ),
     );
-    await _precacheLogo(tester);
+    await _precacheLogo(tester, ble.themePreset.iconAssetPath);
     await tester.pump(const Duration(milliseconds: 500));
 
     await expectLater(
@@ -157,7 +157,7 @@ void main() {
         brightness: Brightness.dark,
       ),
     );
-    await _precacheLogo(tester);
+    await _precacheLogo(tester, ble.themePreset.iconAssetPath);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('Timers'));
     await tester.pump(const Duration(milliseconds: 400));
@@ -185,7 +185,7 @@ void main() {
         brightness: Brightness.light,
       ),
     );
-    await _precacheLogo(tester);
+    await _precacheLogo(tester, ble.themePreset.iconAssetPath);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('History'));
     await tester.pump(const Duration(milliseconds: 400));
@@ -238,7 +238,7 @@ void main() {
         brightness: Brightness.dark,
       ),
     );
-    await _precacheLogo(tester);
+    await _precacheLogo(tester, ble.themePreset.iconAssetPath);
     await tester.pump(const Duration(milliseconds: 500));
 
     await expectLater(

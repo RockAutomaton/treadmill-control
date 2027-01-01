@@ -244,7 +244,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ClipRRect(
                           borderRadius: BorderRadius.circular(8),
                           child: Image.asset(
-                            'assets/icon/app_icon.png',
+                            ble.themePreset.iconAssetPath,
                             width: 28,
                             height: 28,
                             fit: BoxFit.cover,
@@ -910,7 +910,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(22),
                         child: Image.asset(
-                          'assets/icon/app_icon.png',
+                          ble.themePreset.iconAssetPath,
                           width: 78,
                           height: 78,
                           fit: BoxFit.cover,

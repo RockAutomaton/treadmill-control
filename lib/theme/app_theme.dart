@@ -14,6 +14,8 @@ enum AppThemePreset {
 
   String get storageKey => name;
 
+  String get iconAssetPath => 'assets/icon/icon_$storageKey.png';
+
   String get label => switch (this) {
         AppThemePreset.emerald => 'Emerald',
         AppThemePreset.ocean => 'Ocean',

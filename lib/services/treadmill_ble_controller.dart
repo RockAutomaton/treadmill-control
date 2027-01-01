@@ -26,6 +26,7 @@ import '../protocols/protocol_registry.dart';
 import '../protocols/serial_ffe0_protocol.dart';
 import '../protocols/sole_protocol.dart';
 import '../theme/app_theme.dart';
+import 'app_icon_bridge.dart';
 import 'menubar_bridge.dart';
 
 class DiscoveredTreadmill {
@@ -249,6 +250,7 @@ class TreadmillBleController extends ChangeNotifier {
       _ => ThemeMode.system,
     };
     themePreset = AppThemePreset.fromStorage(_prefs?.getString(_prefThemePreset));
+    unawaited(AppIconBridge.applyThemeIcon(themePreset));
     savedDeviceId = _prefs?.getString(_prefSavedDeviceId);
     savedDeviceName = _prefs?.getString(_prefSavedDeviceName);
     _notify();
@@ -641,6 +643,9 @@ class TreadmillBleController extends ChangeNotifier {
   void setThemePreset(AppThemePreset preset) {
     themePreset = preset;
     unawaited(_prefs?.setString(_prefThemePreset, preset.storageKey));
+    if (_enableBle) {
+      unawaited(AppIconBridge.applyThemeIcon(preset));
+    }
     _notify();
   }
 

@@ -406,6 +406,10 @@ void main() {
     test('round-trips storage keys and builds light and dark themes', () {
       for (final preset in AppThemePreset.values) {
         expect(AppThemePreset.fromStorage(preset.storageKey), preset);
+        expect(
+          preset.iconAssetPath,
+          'assets/icon/icon_${preset.storageKey}.png',
+        );
         final light = preset.buildTheme(Brightness.light);
         final dark = preset.buildTheme(Brightness.dark);
         expect(light.brightness, Brightness.light);

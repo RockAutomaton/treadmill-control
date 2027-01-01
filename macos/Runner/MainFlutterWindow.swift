@@ -160,6 +160,57 @@ class MainFlutterWindow: NSWindow {
       messenger: flutterViewController.engine.binaryMessenger
     )
 
+    let iconChannel = FlutterMethodChannel(
+      name: "treadmill_control/app_icon",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    iconChannel.setMethodCallHandler { call, result in
+      guard call.method == "setIconBytes",
+            let typedData = call.arguments as? FlutterStandardTypedData,
+            let sourceImage = NSImage(data: typedData.data) else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      DispatchQueue.main.async {
+        NSApp.applicationIconImage = MainFlutterWindow.makeDockSquircleIcon(from: sourceImage)
+      }
+      result(nil)
+    }
+
     super.awakeFromNib()
+  }
+
+  private static func makeDockSquircleIcon(from source: NSImage) -> NSImage {
+    let size: CGFloat = 512
+    let inset = size * 0.09765625
+    let inner = size - (inset * 2)
+    let radius = inner * 0.225
+    let rect = NSRect(x: inset, y: inset, width: inner, height: inner)
+
+    let output = NSImage(size: NSSize(width: size, height: size))
+    output.lockFocus()
+    NSGraphicsContext.current?.imageInterpolation = .high
+
+    let shadow = NSShadow()
+    shadow.shadowColor = NSColor.black.withAlphaComponent(0.36)
+    shadow.shadowOffset = NSSize(width: 0, height: -size * 0.012)
+    shadow.shadowBlurRadius = size * 0.025
+    shadow.set()
+
+    let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+    NSColor.black.setFill()
+    path.fill()
+
+    NSShadow().set()
+    path.addClip()
+    source.draw(
+      in: rect,
+      from: NSRect(origin: .zero, size: source.size),
+      operation: .sourceOver,
+      fraction: 1.0
+    )
+
+    output.unlockFocus()
+    return output
   }
 }
