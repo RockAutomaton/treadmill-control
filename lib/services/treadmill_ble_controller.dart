@@ -43,15 +43,24 @@ class TreadmillBleController extends ChangeNotifier {
   static const String _prefSavedDeviceId = 'saved_device_id';
   static const String _prefSavedDeviceName = 'saved_device_name';
   static const String _prefKeepScreenAwake = 'keep_screen_awake';
+  static const String _prefReleaseWhenIdle = 'release_when_idle';
   static const String _prefThemeMode = 'theme_mode';
+  static const List<int> _reconnectDelaysSec = [1, 2, 4, 8, 12, 15];
+  static const Duration _watchdogTimeout = Duration(seconds: 5);
+  static const Duration _idleReleaseTimeout = Duration(minutes: 2);
   static const int _maxLogEntries = 200;
 
   BluetoothAdapterState adapterState = BluetoothAdapterState.unknown;
   bool isScanning = false;
   bool isConnected = false;
   bool isConnecting = false;
+  bool isReconnecting = false;
+  int reconnectAttempt = 0;
+  int get maxReconnectAttempts => _reconnectDelaysSec.length;
+  String? reconnectingDeviceName;
   bool showAllDevices = false;
   bool autoReconnect = true;
+  bool releaseWhenIdle = false;
   bool keepScreenAwake = true;
   ThemeMode themeMode = ThemeMode.system;
   String? connectedDeviceName;
@@ -84,6 +93,11 @@ class TreadmillBleController extends ChangeNotifier {
   Timer? _fitShowStartFallbackTimer;
   Timer? _ftmsStartFallbackTimer;
   Timer? _reconnectTimer;
+  Timer? _idleReleaseTimer;
+  DateTime? _lastRxAt;
+  DateTime? _pollingStartedAt;
+  bool _sawConnectedEvent = false;
+  bool _hasSyncedRunningSpeed = false;
   bool _userDisconnected = false;
   bool _ftmsControlGranted = false;
   bool _pendingFtmsStart = false;
@@ -122,6 +136,7 @@ class TreadmillBleController extends ChangeNotifier {
     _prefs = await SharedPreferences.getInstance();
     speedUnit = SpeedUnit.fromStorage(_prefs?.getString(_prefSpeedUnit));
     autoReconnect = _prefs?.getBool(_prefAutoReconnect) ?? true;
+    releaseWhenIdle = _prefs?.getBool(_prefReleaseWhenIdle) ?? false;
     keepScreenAwake = _prefs?.getBool(_prefKeepScreenAwake) ?? true;
     final storedTheme = _prefs?.getString(_prefThemeMode);
     themeMode = switch (storedTheme) {
@@ -198,6 +213,10 @@ class TreadmillBleController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _cancelTimers();
+    final device = _activeDevice;
+    if (device != null) {
+      unawaited(device.disconnect().catchError((_) {}));
+    }
     _adapterSub?.cancel();
     _scanSub?.cancel();
     _isScanningSub?.cancel();
@@ -205,6 +224,40 @@ class TreadmillBleController extends ChangeNotifier {
     _cancelNotifySubs();
     unawaited(_setWakelockEnabled(false));
     super.dispose();
+  }
+
+  void handleAppLifecycleState(AppLifecycleState state) {
+    if (!releaseWhenIdle ||
+        !isConnected ||
+        telemetry.runState != TreadmillRunState.idle) {
+      return;
+    }
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _log('INFO', 'Released Bluetooth while idle in background');
+      unawaited(disconnect());
+    }
+  }
+
+  void _syncIdleReleaseTimer() {
+    final shouldCountDown = releaseWhenIdle &&
+        isConnected &&
+        telemetry.runState == TreadmillRunState.idle;
+    if (!shouldCountDown) {
+      _idleReleaseTimer?.cancel();
+      _idleReleaseTimer = null;
+      return;
+    }
+    if (_idleReleaseTimer != null) return;
+    _idleReleaseTimer = Timer(_idleReleaseTimeout, () {
+      _idleReleaseTimer = null;
+      if (releaseWhenIdle &&
+          isConnected &&
+          telemetry.runState == TreadmillRunState.idle) {
+        _log('INFO', 'Released Bluetooth after 2m idle');
+        unawaited(disconnect());
+      }
+    });
   }
 
   void _syncWakelock() {
@@ -229,6 +282,7 @@ class TreadmillBleController extends ChangeNotifier {
 
   void _notify() {
     _syncWakelock();
+    _syncIdleReleaseTimer();
     if (!_disposed) {
       notifyListeners();
     }
@@ -261,6 +315,12 @@ class TreadmillBleController extends ChangeNotifier {
   void setAutoReconnect(bool value) {
     autoReconnect = value;
     unawaited(_prefs?.setBool(_prefAutoReconnect, value));
+    _notify();
+  }
+
+  void setReleaseWhenIdle(bool value) {
+    releaseWhenIdle = value;
+    unawaited(_prefs?.setBool(_prefReleaseWhenIdle, value));
     _notify();
   }
 
@@ -345,6 +405,11 @@ class TreadmillBleController extends ChangeNotifier {
     await stopScan();
     lastError = null;
     _userDisconnected = false;
+    _sawConnectedEvent = false;
+    _hasSyncedRunningSpeed = false;
+    isReconnecting = false;
+    reconnectAttempt = 0;
+    reconnectingDeviceName = null;
     isConnecting = true;
     connectedDeviceName = target.name;
     _activeDevice = target.device;
@@ -352,18 +417,15 @@ class TreadmillBleController extends ChangeNotifier {
 
     await _connStateSub?.cancel();
     _connStateSub = target.device.connectionState.listen((state) {
+      if (state == BluetoothConnectionState.connected) {
+        _sawConnectedEvent = true;
+        return;
+      }
       if (state == BluetoothConnectionState.disconnected &&
-          (isConnected || isConnecting)) {
-        _log('INFO', 'Disconnected');
-        final shouldReconnect = !_userDisconnected && autoReconnect;
-        _resetConnectionState();
-        if (shouldReconnect) {
-          _reconnectTimer?.cancel();
-          _reconnectTimer = Timer(
-            const Duration(milliseconds: 1500),
-            _attemptAutoReconnect,
-          );
-        }
+          _sawConnectedEvent &&
+          isConnected) {
+        _log('INFO', 'Unexpected disconnect');
+        _handleUnexpectedDisconnect(reason: 'Connection lost — reconnecting...');
       }
     });
 
@@ -374,6 +436,7 @@ class TreadmillBleController extends ChangeNotifier {
         timeout: const Duration(seconds: 12),
       );
       if (_disposed || _userDisconnected) return;
+      _sawConnectedEvent = true;
       await _onConnected(target.device, target.name);
     } catch (e) {
       lastError = 'Connection failed: $e';
@@ -383,9 +446,17 @@ class TreadmillBleController extends ChangeNotifier {
   }
 
   Future<void> _onConnected(BluetoothDevice device, String fallbackName) async {
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     isConnecting = false;
+    isReconnecting = false;
+    reconnectAttempt = 0;
+    reconnectingDeviceName = null;
     isConnected = true;
     lastError = null;
+    _lastRxAt = DateTime.now();
+    _pollingStartedAt = null;
+    _hasSyncedRunningSpeed = false;
     final name = device.platformName.trim().isNotEmpty
         ? device.platformName.trim()
         : fallbackName;
@@ -433,6 +504,21 @@ class TreadmillBleController extends ChangeNotifier {
     }
   }
 
+  Future<void> stopAndDisconnect() async {
+    if (isConnected) {
+      await stop();
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+    }
+    await disconnect();
+  }
+
+  void cancelReconnect() {
+    _userDisconnected = true;
+    unawaited(stopScan());
+    _log('INFO', 'Cancelled auto-reconnect');
+    _resetConnectionState();
+  }
+
   Future<void> disconnect() async {
     _userDisconnected = true;
     _cancelTimers();
@@ -447,10 +533,90 @@ class TreadmillBleController extends ChangeNotifier {
     _resetConnectionState();
   }
 
+  void _handleUnexpectedDisconnect({String? reason}) {
+    final device = _activeDevice;
+    if (!autoReconnect || _userDisconnected || device == null) {
+      _resetConnectionState();
+      return;
+    }
+    if (isReconnecting) return;
+
+    _activationGeneration++;
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    _fitShowStartFallbackTimer?.cancel();
+    _fitShowStartFallbackTimer = null;
+    _ftmsStartFallbackTimer?.cancel();
+    _ftmsStartFallbackTimer = null;
+    _idleReleaseTimer?.cancel();
+    _idleReleaseTimer = null;
+    unawaited(_cancelNotifySubs());
+
+    isConnected = false;
+    isConnecting = false;
+    isReconnecting = true;
+    reconnectAttempt = 0;
+    reconnectingDeviceName = connectedDeviceName ?? savedDeviceName ?? 'Treadmill';
+    if (reason != null) {
+      lastError = reason;
+    }
+    _notify();
+    _scheduleNextReconnectAttempt();
+  }
+
+  void _scheduleNextReconnectAttempt() {
+    if (_disposed || _userDisconnected || !isReconnecting || !autoReconnect) {
+      return;
+    }
+    if (reconnectAttempt >= _reconnectDelaysSec.length) {
+      _log('ERR', 'Auto-reconnect exhausted after $reconnectAttempt attempts');
+      lastError = 'Could not reconnect to treadmill. Tap Scan to retry.';
+      _resetConnectionState();
+      return;
+    }
+    final delaySec = _reconnectDelaysSec[reconnectAttempt];
+    reconnectAttempt++;
+    _log(
+      'INFO',
+      'Reconnect attempt $reconnectAttempt/$maxReconnectAttempts in ${delaySec}s...',
+    );
+    _notify();
+
+    _reconnectTimer?.cancel();
+    _reconnectTimer = Timer(Duration(seconds: delaySec), () async {
+      if (_disposed || _userDisconnected || !isReconnecting) return;
+      final device = _activeDevice;
+      if (device == null || adapterState != BluetoothAdapterState.on) {
+        _scheduleNextReconnectAttempt();
+        return;
+      }
+
+      try {
+        _sawConnectedEvent = false;
+        await device.connect(
+          license: License.nonprofit,
+          timeout: const Duration(seconds: 8),
+        );
+        if (_disposed || _userDisconnected) return;
+        _sawConnectedEvent = true;
+        await _onConnected(device, reconnectingDeviceName ?? 'Treadmill');
+      } catch (e) {
+        _log('ERR', 'Direct reconnect #$reconnectAttempt failed: $e');
+        if (savedDeviceId != null) {
+          try {
+            await FlutterBluePlus.startScan(timeout: const Duration(seconds: 6));
+          } catch (_) {}
+        }
+        _scheduleNextReconnectAttempt();
+      }
+    });
+  }
+
   void _attemptAutoReconnect() {
     if (!autoReconnect ||
         isConnected ||
         isConnecting ||
+        isReconnecting ||
         _userDisconnected ||
         savedDeviceId == null ||
         adapterState != BluetoothAdapterState.on) {
@@ -466,8 +632,15 @@ class TreadmillBleController extends ChangeNotifier {
     unawaited(_cancelNotifySubs());
     isConnected = false;
     isConnecting = false;
+    isReconnecting = false;
+    reconnectAttempt = 0;
+    reconnectingDeviceName = null;
     connectedDeviceName = null;
     _activeDevice = null;
+    _sawConnectedEvent = false;
+    _hasSyncedRunningSpeed = false;
+    _lastRxAt = null;
+    _pollingStartedAt = null;
     availableProtocols = [];
     activeProtocol = TreadmillProtocol.unknown;
     _chars.clear();
@@ -492,6 +665,8 @@ class TreadmillBleController extends ChangeNotifier {
     _ftmsStartFallbackTimer = null;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
+    _idleReleaseTimer?.cancel();
+    _idleReleaseTimer = null;
   }
 
   Future<void> _cancelNotifySubs() async {
@@ -611,8 +786,11 @@ class TreadmillBleController extends ChangeNotifier {
         }
         if (gen != _activationGeneration || !isConnected) return;
         _log('INFO', 'Started FitShow polling (0.5s)');
+        _pollingStartedAt = DateTime.now();
+        _lastRxAt = DateTime.now();
         _pollTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
           if (!isConnected || activeProtocol != TreadmillProtocol.fitShow) return;
+          if (_checkWatchdog()) return;
           unawaited(_write(
             FitShowProtocol.statusPollCommand(),
             service: FitShowProtocol.serviceUuid,
@@ -638,8 +816,11 @@ class TreadmillBleController extends ChangeNotifier {
         await _subscribe(KingSmithProtocol.serviceUuid, KingSmithProtocol.notifyUuid);
         if (gen != _activationGeneration || !isConnected) return;
         _log('INFO', 'Started KingSmith polling (1.0s)');
+        _pollingStartedAt = DateTime.now();
+        _lastRxAt = DateTime.now();
         _pollTimer = Timer.periodic(const Duration(seconds: 1), (_) {
           if (!isConnected || activeProtocol != TreadmillProtocol.kingSmith) return;
+          if (_checkWatchdog()) return;
           unawaited(_write(
             KingSmithProtocol.queryStatusCommand(),
             service: KingSmithProtocol.serviceUuid,
@@ -925,7 +1106,33 @@ class TreadmillBleController extends ChangeNotifier {
     }
   }
 
+  bool _checkWatchdog() {
+    final ref = _lastRxAt ?? _pollingStartedAt;
+    if (ref == null) return false;
+    if (DateTime.now().difference(ref) > _watchdogTimeout) {
+      _log('ERR', 'Connection stalled (no response for 5s); reconnecting...');
+      final device = _activeDevice;
+      _handleUnexpectedDisconnect(reason: 'Connection stalled — reconnecting...');
+      if (device != null) {
+        unawaited(device.disconnect().catchError((_) {}));
+      }
+      return true;
+    }
+    return false;
+  }
+
+  void _syncTargetSpeedIfJoiningRunningBelt() {
+    if (_hasSyncedRunningSpeed) return;
+    if (telemetry.runState == TreadmillRunState.running &&
+        telemetry.speedKmh >= speedRange.minKmh &&
+        _fitShowPendingTargetSpeedKmh == null) {
+      _hasSyncedRunningSpeed = true;
+      targetSpeedKmh = (telemetry.speedKmh * 10.0).round() / 10.0;
+    }
+  }
+
   void _handleValue(String service, String charUuid, List<int> data) {
+    _lastRxAt = DateTime.now();
     final key = '$service/$charUuid';
     final isStreaming = key == 'FFF0/FFF1' || key == '1826/2ACD';
     final isFitShowNonStatus =
@@ -1013,9 +1220,12 @@ class TreadmillBleController extends ChangeNotifier {
             final pending = _fitShowPendingTargetSpeedKmh;
             if (pending != null) {
               _fitShowPendingTargetSpeedKmh = null;
+              _hasSyncedRunningSpeed = true;
               if ((telemetry.speedKmh - pending).abs() >= 0.1) {
                 unawaited(setSpeed(pending));
               }
+            } else {
+              _syncTargetSpeedIfJoiningRunningBelt();
             }
           } else if (telemetry.runState == TreadmillRunState.idle ||
               telemetry.runState == TreadmillRunState.stopping ||
@@ -1030,6 +1240,7 @@ class TreadmillBleController extends ChangeNotifier {
       final updated = KingSmithProtocol.decodeStatusFrame(data, telemetry);
       if (updated != null) {
         telemetry = updated;
+        _syncTargetSpeedIfJoiningRunningBelt();
       }
     }
 

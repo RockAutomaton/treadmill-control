@@ -16,7 +16,8 @@ Supports **Android (phones & tablets)**, **macOS**, and **iOS/iPadOS** with zero
   - **KingSmith (`0xFE00`)** — WalkingPad fallback
 - **Responsive UI** — single-column layout on phones, two-column dashboard on tablets and macOS desktop
 - **Live telemetry** — animated speed gauge arc, time, distance, pace (`min/km` or `min/mi`), and calories
-- **Quality of life** — `km/h` / `mph` toggle, `0.1` / `0.5` step controls, range-filtered speed presets, haptic feedback, keep-screen-awake while running, auto-reconnect, dark/light/system theme toggle
+- **Quality of life** — `km/h` / `mph` toggle, `0.1` / `0.5` step controls, range-filtered speed presets, haptic feedback, keep-screen-awake while running, dark/light/system theme toggle
+- **Resilient disconnects** — automatic exponential-backoff reconnect preserving live stats, 5s RX heartbeat watchdog, safe disconnect confirmation when the belt is moving, live speed sync when joining an already-running belt, and optional idle/background BLE release for quick Mac ↔ phone switching
 - **Keyboard shortcuts** (desktop / keyboard tablets) — `Space` (Start/Pause), `Esc` (Stop), `↑` / `↓` (Speed)
 - **Built-in BLE Inspector & Log** — view discovered GATT services/characteristics, readable device info, and copy diagnostics to clipboard
 
@@ -45,4 +46,4 @@ flutter build macos --release
 
 ## License
 
-For personal use. Note that `flutter_blue_plus` 2.x is configured with `License.nonprofit`.
+MIT License — see [LICENSE](LICENSE). Note that `flutter_blue_plus` 2.x is configured with `License.nonprofit`.

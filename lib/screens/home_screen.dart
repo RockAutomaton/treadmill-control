@@ -71,6 +71,51 @@ class _HomeScreenState extends State<HomeScreen> {
     ble.setSpeed(ble.speedUnit.toKmh(presetDisplay));
   }
 
+  Future<void> _confirmDisconnect(BuildContext context) async {
+    final state = ble.telemetry.runState;
+    final isActive = state == TreadmillRunState.running ||
+        state == TreadmillRunState.starting ||
+        state == TreadmillRunState.paused;
+    if (!isActive) {
+      await ble.disconnect();
+      return;
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Treadmill is still active'),
+        content: const Text(
+          'The belt will keep moving if you disconnect without stopping it first.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel'),
+          ),
+          OutlinedButton(
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              ble.disconnect();
+            },
+            child: const Text('Disconnect (Keep Running)'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              ble.stopAndDisconnect();
+            },
+            child: const Text('Stop & Disconnect'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -156,12 +201,18 @@ class _HomeScreenState extends State<HomeScreen> {
                                 const SizedBox(height: 12),
                                 _buildBluetoothWarning(context),
                               ],
-                              if (ble.lastError != null && ble.lastError!.isNotEmpty) ...[
+                              if (ble.isReconnecting) ...[
+                                const SizedBox(height: 12),
+                                _buildReconnectingBanner(context),
+                              ],
+                              if (ble.lastError != null &&
+                                  ble.lastError!.isNotEmpty &&
+                                  !ble.isReconnecting) ...[
                                 const SizedBox(height: 12),
                                 _buildErrorBanner(context, ble.lastError!),
                               ],
                               const SizedBox(height: 16),
-                              if (!ble.isConnected)
+                              if (!ble.isConnected && !ble.isReconnecting)
                                 _buildScannerCard(context)
                               else if (isWide)
                                 Row(
@@ -320,8 +371,13 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ] else if (ble.isConnected)
                   OutlinedButton(
-                    onPressed: ble.disconnect,
+                    onPressed: () => _confirmDisconnect(context),
                     child: const Text('Disconnect'),
+                  )
+                else if (ble.isReconnecting)
+                  OutlinedButton(
+                    onPressed: ble.cancelReconnect,
+                    child: const Text('Cancel'),
                   ),
               ],
             ),
@@ -375,6 +431,36 @@ class _HomeScreenState extends State<HomeScreen> {
                     ? 'Bluetooth permission is denied. Enable Bluetooth access for Treadmill Control in Settings.'
                     : 'Bluetooth is turned off. Turn on Bluetooth to scan for your treadmill.',
               ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildReconnectingBanner(BuildContext context) {
+    final name = ble.reconnectingDeviceName ?? 'treadmill';
+    return Card(
+      color: Colors.amber.withValues(alpha: 0.16),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2.2),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'Reconnecting to $name (${ble.reconnectAttempt}/${ble.maxReconnectAttempts})...',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+            TextButton(
+              onPressed: ble.cancelReconnect,
+              child: const Text('Cancel'),
             ),
           ],
         ),
@@ -728,7 +814,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildPrimaryButtons(BuildContext context) {
-    final disabled = ble.activeProtocol == TreadmillProtocol.unknown;
+    final disabled =
+        !ble.isConnected || ble.activeProtocol == TreadmillProtocol.unknown;
     final isPaused = ble.telemetry.runState == TreadmillRunState.paused;
 
     return Row(
@@ -846,7 +933,7 @@ class _HomeScreenState extends State<HomeScreen> {
             Row(
               children: [
                 FilledButton.tonal(
-                  onPressed: () => _triggerAdjustSpeed(-step),
+                  onPressed: ble.isConnected ? () => _triggerAdjustSpeed(-step) : null,
                   style: FilledButton.styleFrom(
                     minimumSize: const Size(52, 48),
                     padding: EdgeInsets.zero,
@@ -859,15 +946,17 @@ class _HomeScreenState extends State<HomeScreen> {
                     value: currentDisplay,
                     min: minDisplay,
                     max: maxDisplay,
-                    onChanged: (v) {
-                      final rounded = (v * 10.0).round() / 10.0;
-                      ble.setSpeed(ble.speedUnit.toKmh(rounded));
-                    },
+                    onChanged: ble.isConnected
+                        ? (v) {
+                            final rounded = (v * 10.0).round() / 10.0;
+                            ble.setSpeed(ble.speedUnit.toKmh(rounded));
+                          }
+                        : null,
                   ),
                 ),
                 const SizedBox(width: 8),
                 FilledButton.tonal(
-                  onPressed: () => _triggerAdjustSpeed(step),
+                  onPressed: ble.isConnected ? () => _triggerAdjustSpeed(step) : null,
                   style: FilledButton.styleFrom(
                     minimumSize: const Size(52, 48),
                     padding: EdgeInsets.zero,
@@ -893,7 +982,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   selected: selected,
-                  onSelected: (_) => _triggerPreset(preset),
+                  onSelected: ble.isConnected ? (_) => _triggerPreset(preset) : null,
                 );
               }).toList(),
             ),
@@ -989,6 +1078,17 @@ class _HomeScreenState extends State<HomeScreen> {
             title: const Text('Auto-reconnect'),
             value: ble.autoReconnect,
             onChanged: ble.setAutoReconnect,
+          ),
+          const Divider(height: 1),
+          SwitchListTile(
+            dense: true,
+            title: const Text('Release Bluetooth when idle'),
+            subtitle: const Text(
+              'Frees BLE when idle or backgrounded for easy Mac/phone switching',
+              style: TextStyle(fontSize: 11.5),
+            ),
+            value: ble.releaseWhenIdle,
+            onChanged: ble.setReleaseWhenIdle,
           ),
           if (ble.savedDeviceId != null) ...[
             const Divider(height: 1),

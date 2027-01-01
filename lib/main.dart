@@ -15,17 +15,25 @@ class TreadmillControlApp extends StatefulWidget {
   State<TreadmillControlApp> createState() => _TreadmillControlAppState();
 }
 
-class _TreadmillControlAppState extends State<TreadmillControlApp> {
+class _TreadmillControlAppState extends State<TreadmillControlApp>
+    with WidgetsBindingObserver {
   late final TreadmillBleController _controller;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _controller = TreadmillBleController();
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _controller.handleAppLifecycleState(state);
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _controller.dispose();
     super.dispose();
   }
