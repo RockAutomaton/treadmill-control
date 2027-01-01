@@ -1,0 +1,1108 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+import '../models/treadmill_types.dart';
+import '../protocols/fitshow_protocol.dart';
+import '../protocols/ftms_protocol.dart';
+import '../protocols/kingsmith_protocol.dart';
+
+class DiscoveredTreadmill {
+  const DiscoveredTreadmill({
+    required this.device,
+    required this.name,
+    required this.rssi,
+    required this.advertisedServices,
+    required this.isLikelyTreadmill,
+  });
+
+  final BluetoothDevice device;
+  final String name;
+  final int rssi;
+  final List<String> advertisedServices;
+  final bool isLikelyTreadmill;
+
+  String get id => device.remoteId.str;
+}
+
+class TreadmillBleController extends ChangeNotifier {
+  TreadmillBleController() {
+    _init();
+  }
+
+  static const String _prefSpeedUnit = 'speed_unit';
+  static const String _prefAutoReconnect = 'auto_reconnect';
+  static const String _prefSavedDeviceId = 'saved_device_id';
+  static const String _prefSavedDeviceName = 'saved_device_name';
+  static const String _prefKeepScreenAwake = 'keep_screen_awake';
+  static const String _prefThemeMode = 'theme_mode';
+  static const int _maxLogEntries = 200;
+
+  BluetoothAdapterState adapterState = BluetoothAdapterState.unknown;
+  bool isScanning = false;
+  bool isConnected = false;
+  bool isConnecting = false;
+  bool showAllDevices = false;
+  bool autoReconnect = true;
+  bool keepScreenAwake = true;
+  ThemeMode themeMode = ThemeMode.system;
+  String? connectedDeviceName;
+  String? savedDeviceId;
+  String? savedDeviceName;
+  List<TreadmillProtocol> availableProtocols = [];
+  TreadmillProtocol activeProtocol = TreadmillProtocol.unknown;
+  TreadmillTelemetry telemetry = const TreadmillTelemetry();
+  double targetSpeedKmh = 2.0;
+  SpeedRange speedRange = SpeedRange.defaultRange;
+  SpeedUnit speedUnit = SpeedUnit.kmh;
+  List<GattServiceInfo> discoveredGatt = [];
+  Map<String, String> readableCharacteristics = {};
+  List<BleLogEntry> logs = [];
+  String? lastError;
+
+  final Map<String, DiscoveredTreadmill> _discoveredById = {};
+  final Map<String, Map<String, BluetoothCharacteristic>> _chars = {};
+  final Map<String, List<int>> _lastLoggedRx = {};
+  final List<StreamSubscription<List<int>>> _notifySubs = [];
+
+  StreamSubscription<BluetoothAdapterState>? _adapterSub;
+  StreamSubscription<List<ScanResult>>? _scanSub;
+  StreamSubscription<bool>? _isScanningSub;
+  StreamSubscription<BluetoothConnectionState>? _connStateSub;
+
+  BluetoothDevice? _activeDevice;
+  SharedPreferences? _prefs;
+  Timer? _pollTimer;
+  Timer? _fitShowStartFallbackTimer;
+  Timer? _ftmsStartFallbackTimer;
+  Timer? _reconnectTimer;
+  bool _userDisconnected = false;
+  bool _ftmsControlGranted = false;
+  bool _pendingFtmsStart = false;
+  bool _fitShowSupportsPauseV11 = false;
+  double? _fitShowPendingTargetSpeedKmh;
+  bool _disposed = false;
+  int _activationGeneration = 0;
+
+  List<DiscoveredTreadmill> get discoveredDevices =>
+      _discoveredById.values.toList(growable: false);
+
+  List<DiscoveredTreadmill> get filteredDevices {
+    final list = showAllDevices
+        ? _discoveredById.values.toList()
+        : _discoveredById.values.where((d) => d.isLikelyTreadmill).toList();
+    list.sort((a, b) {
+      if (a.isLikelyTreadmill != b.isLikelyTreadmill) {
+        return a.isLikelyTreadmill ? -1 : 1;
+      }
+      return b.rssi.compareTo(a.rssi);
+    });
+    return list;
+  }
+
+  String get adapterStateLabel => switch (adapterState) {
+        BluetoothAdapterState.on => 'Powered On',
+        BluetoothAdapterState.off => 'Powered Off',
+        BluetoothAdapterState.unauthorized => 'Permission Denied',
+        BluetoothAdapterState.unavailable => 'Unavailable',
+        BluetoothAdapterState.turningOn => 'Turning On...',
+        BluetoothAdapterState.turningOff => 'Turning Off...',
+        BluetoothAdapterState.unknown => 'Initializing...',
+      };
+
+  Future<void> _init() async {
+    _prefs = await SharedPreferences.getInstance();
+    speedUnit = SpeedUnit.fromStorage(_prefs?.getString(_prefSpeedUnit));
+    autoReconnect = _prefs?.getBool(_prefAutoReconnect) ?? true;
+    keepScreenAwake = _prefs?.getBool(_prefKeepScreenAwake) ?? true;
+    final storedTheme = _prefs?.getString(_prefThemeMode);
+    themeMode = switch (storedTheme) {
+      'dark' => ThemeMode.dark,
+      'light' => ThemeMode.light,
+      _ => ThemeMode.system,
+    };
+    savedDeviceId = _prefs?.getString(_prefSavedDeviceId);
+    savedDeviceName = _prefs?.getString(_prefSavedDeviceName);
+    _notify();
+
+    _adapterSub = FlutterBluePlus.adapterState.listen((state) {
+      adapterState = state;
+      _log('INFO', 'Bluetooth state: $adapterStateLabel');
+      if (state == BluetoothAdapterState.on) {
+        _attemptAutoReconnect();
+      }
+      _notify();
+    });
+
+    _isScanningSub = FlutterBluePlus.isScanning.listen((scanning) {
+      isScanning = scanning;
+      _notify();
+    });
+
+    _scanSub = FlutterBluePlus.scanResults.listen((results) {
+      for (final result in results) {
+        final advName = result.advertisementData.advName.trim();
+        final platformName = result.device.platformName.trim();
+        final id = result.device.remoteId.str;
+        final existing = _discoveredById[id];
+
+        final name = advName.isNotEmpty
+            ? advName
+            : (platformName.isNotEmpty
+                ? platformName
+                : (existing?.name ?? 'Unnamed Device'));
+
+        final services = <String>{
+          ...?existing?.advertisedServices,
+          ...result.advertisementData.serviceUuids
+              .map((g) => normalizeBleUuid(g.str)),
+        }.toList()
+          ..sort();
+
+        final likely = TreadmillDiscovery.isLikelyTreadmill(
+          name: name,
+          advertisedServiceUuids: services,
+        );
+
+        final entry = DiscoveredTreadmill(
+          device: result.device,
+          name: name,
+          rssi: result.rssi,
+          advertisedServices: services,
+          isLikelyTreadmill: likely,
+        );
+        _discoveredById[id] = entry;
+
+        if (autoReconnect &&
+            !_userDisconnected &&
+            !isConnected &&
+            !isConnecting &&
+            id == savedDeviceId) {
+          _log('INFO', 'Found saved treadmill during scan; connecting...');
+          unawaited(connect(entry));
+        }
+      }
+      _notify();
+    });
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _cancelTimers();
+    _adapterSub?.cancel();
+    _scanSub?.cancel();
+    _isScanningSub?.cancel();
+    _connStateSub?.cancel();
+    _cancelNotifySubs();
+    unawaited(_setWakelockEnabled(false));
+    super.dispose();
+  }
+
+  void _syncWakelock() {
+    final shouldStayAwake = keepScreenAwake &&
+        isConnected &&
+        (telemetry.runState == TreadmillRunState.running ||
+            telemetry.runState == TreadmillRunState.starting);
+    unawaited(_setWakelockEnabled(shouldStayAwake));
+  }
+
+  Future<void> _setWakelockEnabled(bool enabled) async {
+    try {
+      if (enabled) {
+        await WakelockPlus.enable();
+      } else {
+        await WakelockPlus.disable();
+      }
+    } catch (_) {
+      // Unsupported platforms or widget tests
+    }
+  }
+
+  void _notify() {
+    _syncWakelock();
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  void _log(String direction, String message) {
+    logs.add(BleLogEntry(direction: direction, message: message));
+    if (logs.length > _maxLogEntries) {
+      logs.removeRange(0, logs.length - _maxLogEntries);
+    }
+  }
+
+  void clearLogs() {
+    logs.clear();
+    _lastLoggedRx.clear();
+    _notify();
+  }
+
+  void setShowAllDevices(bool value) {
+    showAllDevices = value;
+    _notify();
+  }
+
+  void setSpeedUnit(SpeedUnit unit) {
+    speedUnit = unit;
+    unawaited(_prefs?.setString(_prefSpeedUnit, unit.label));
+    _notify();
+  }
+
+  void setAutoReconnect(bool value) {
+    autoReconnect = value;
+    unawaited(_prefs?.setBool(_prefAutoReconnect, value));
+    _notify();
+  }
+
+  void setKeepScreenAwake(bool value) {
+    keepScreenAwake = value;
+    unawaited(_prefs?.setBool(_prefKeepScreenAwake, value));
+    _notify();
+  }
+
+  void cycleThemeMode() {
+    themeMode = switch (themeMode) {
+      ThemeMode.system => ThemeMode.dark,
+      ThemeMode.dark => ThemeMode.light,
+      ThemeMode.light => ThemeMode.system,
+    };
+    final stored = switch (themeMode) {
+      ThemeMode.dark => 'dark',
+      ThemeMode.light => 'light',
+      ThemeMode.system => 'system',
+    };
+    unawaited(_prefs?.setString(_prefThemeMode, stored));
+    _notify();
+  }
+
+  Future<void> forgetSavedDevice() async {
+    savedDeviceId = null;
+    savedDeviceName = null;
+    await _prefs?.remove(_prefSavedDeviceId);
+    await _prefs?.remove(_prefSavedDeviceName);
+    _log('INFO', 'Forgot saved device');
+    _notify();
+  }
+
+  Future<bool> _ensurePermissions() async {
+    if (!Platform.isAndroid) return true;
+    final statuses = await [
+      Permission.bluetoothScan,
+      Permission.bluetoothConnect,
+    ].request();
+
+    final scanOk = statuses[Permission.bluetoothScan]?.isGranted ?? false;
+    final connectOk = statuses[Permission.bluetoothConnect]?.isGranted ?? false;
+    if (!scanOk || !connectOk) {
+      lastError = 'Bluetooth permissions are required to scan and connect.';
+      _log('ERR', 'Android Bluetooth permission denied');
+      _notify();
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> startScan() async {
+    if (!await _ensurePermissions()) return;
+    if (adapterState != BluetoothAdapterState.on) {
+      lastError = 'Bluetooth is $adapterStateLabel';
+      _log('ERR', 'Cannot scan: Bluetooth is $adapterStateLabel');
+      _notify();
+      return;
+    }
+    lastError = null;
+    _discoveredById.clear();
+    _notify();
+    _log('INFO', 'Started BLE scan');
+    try {
+      await FlutterBluePlus.startScan(timeout: const Duration(seconds: 15));
+    } catch (e) {
+      lastError = 'Scan error: $e';
+      _log('ERR', 'Scan error: $e');
+      _notify();
+    }
+  }
+
+  Future<void> stopScan() async {
+    try {
+      await FlutterBluePlus.stopScan();
+      _log('INFO', 'Stopped BLE scan');
+    } catch (_) {}
+  }
+
+  Future<void> connect(DiscoveredTreadmill target) async {
+    if (!await _ensurePermissions()) return;
+    await stopScan();
+    lastError = null;
+    _userDisconnected = false;
+    isConnecting = true;
+    connectedDeviceName = target.name;
+    _activeDevice = target.device;
+    _notify();
+
+    await _connStateSub?.cancel();
+    _connStateSub = target.device.connectionState.listen((state) {
+      if (state == BluetoothConnectionState.disconnected &&
+          (isConnected || isConnecting)) {
+        _log('INFO', 'Disconnected');
+        final shouldReconnect = !_userDisconnected && autoReconnect;
+        _resetConnectionState();
+        if (shouldReconnect) {
+          _reconnectTimer?.cancel();
+          _reconnectTimer = Timer(
+            const Duration(milliseconds: 1500),
+            _attemptAutoReconnect,
+          );
+        }
+      }
+    });
+
+    _log('INFO', 'Connecting to ${target.name} (${target.id})');
+    try {
+      await target.device.connect(
+        license: License.nonprofit,
+        timeout: const Duration(seconds: 12),
+      );
+      if (_disposed || _userDisconnected) return;
+      await _onConnected(target.device, target.name);
+    } catch (e) {
+      lastError = 'Connection failed: $e';
+      _log('ERR', 'Failed to connect: $e');
+      _resetConnectionState();
+    }
+  }
+
+  Future<void> _onConnected(BluetoothDevice device, String fallbackName) async {
+    isConnecting = false;
+    isConnected = true;
+    lastError = null;
+    final name = device.platformName.trim().isNotEmpty
+        ? device.platformName.trim()
+        : fallbackName;
+    connectedDeviceName = name;
+    savedDeviceId = device.remoteId.str;
+    savedDeviceName = name;
+    unawaited(_prefs?.setString(_prefSavedDeviceId, savedDeviceId!));
+    unawaited(_prefs?.setString(_prefSavedDeviceName, savedDeviceName!));
+
+    _chars.clear();
+    discoveredGatt = [];
+    readableCharacteristics = {};
+    _lastLoggedRx.clear();
+    telemetry = const TreadmillTelemetry();
+    _log('INFO', 'Connected to $name. Discovering services...');
+    _notify();
+
+    try {
+      final services = await device.discoverServices();
+      final gattList = <GattServiceInfo>[];
+      for (final svc in services) {
+        final sUuid = normalizeBleUuid(svc.uuid.str);
+        final charMap = _chars.putIfAbsent(sUuid, () => {});
+        final charInfos = <GattCharacteristicInfo>[];
+        for (final ch in svc.characteristics) {
+          final cUuid = normalizeBleUuid(ch.uuid.str);
+          charMap[cUuid] = ch;
+          charInfos.add(GattCharacteristicInfo(
+            uuid: cUuid,
+            properties: _propertyNames(ch.properties),
+          ));
+        }
+        gattList.add(GattServiceInfo(uuid: sUuid, characteristics: charInfos));
+      }
+      discoveredGatt = gattList;
+      _log(
+        'INFO',
+        'Discovered ${services.length} service(s): ${gattList.map((s) => s.uuid).join(', ')}',
+      );
+      await _detectProtocols();
+    } catch (e) {
+      lastError = 'Service discovery failed: $e';
+      _log('ERR', 'Service discovery error: $e');
+      _notify();
+    }
+  }
+
+  Future<void> disconnect() async {
+    _userDisconnected = true;
+    _cancelTimers();
+    await _cancelNotifySubs();
+    final device = _activeDevice;
+    if (device != null) {
+      _log('INFO', 'Disconnecting from ${connectedDeviceName ?? device.remoteId.str}');
+      try {
+        await device.disconnect();
+      } catch (_) {}
+    }
+    _resetConnectionState();
+  }
+
+  void _attemptAutoReconnect() {
+    if (!autoReconnect ||
+        isConnected ||
+        isConnecting ||
+        _userDisconnected ||
+        savedDeviceId == null ||
+        adapterState != BluetoothAdapterState.on) {
+      return;
+    }
+    _log('INFO', 'Auto-reconnect: scanning for ${savedDeviceName ?? savedDeviceId}');
+    unawaited(startScan());
+  }
+
+  void _resetConnectionState() {
+    _activationGeneration++;
+    _cancelTimers();
+    unawaited(_cancelNotifySubs());
+    isConnected = false;
+    isConnecting = false;
+    connectedDeviceName = null;
+    _activeDevice = null;
+    availableProtocols = [];
+    activeProtocol = TreadmillProtocol.unknown;
+    _chars.clear();
+    discoveredGatt = [];
+    readableCharacteristics = {};
+    _lastLoggedRx.clear();
+    telemetry = const TreadmillTelemetry();
+    speedRange = SpeedRange.defaultRange;
+    _ftmsControlGranted = false;
+    _pendingFtmsStart = false;
+    _fitShowSupportsPauseV11 = false;
+    _fitShowPendingTargetSpeedKmh = null;
+    _notify();
+  }
+
+  void _cancelTimers() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    _fitShowStartFallbackTimer?.cancel();
+    _fitShowStartFallbackTimer = null;
+    _ftmsStartFallbackTimer?.cancel();
+    _ftmsStartFallbackTimer = null;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+  }
+
+  Future<void> _cancelNotifySubs() async {
+    for (final sub in _notifySubs) {
+      await sub.cancel();
+    }
+    _notifySubs.clear();
+  }
+
+  Future<void> selectProtocol(TreadmillProtocol proto) async {
+    if (proto == activeProtocol) return;
+    _activationGeneration++;
+    _cancelTimers();
+    await _cancelNotifySubs();
+    _ftmsControlGranted = false;
+    _pendingFtmsStart = false;
+    _fitShowSupportsPauseV11 = false;
+    _fitShowPendingTargetSpeedKmh = null;
+    activeProtocol = proto;
+    _log('INFO', 'Switched active protocol to ${proto.displayName}');
+    _notify();
+    await _activateProtocol(proto);
+  }
+
+  Future<void> _detectProtocols() async {
+    final hasFtms = (_chars[FtmsProtocol.serviceUuid]?[FtmsProtocol.controlPointUuid] != null) ||
+        (_chars[FtmsProtocol.serviceUuid]?[FtmsProtocol.treadmillDataUuid] != null);
+    final hasFitShow = (_chars[FitShowProtocol.serviceUuid]?[FitShowProtocol.notifyUuid] != null) ||
+        (_chars[FitShowProtocol.serviceUuid]?[FitShowProtocol.writeUuid] != null);
+    final hasKingSmith = (_chars[KingSmithProtocol.serviceUuid]?[KingSmithProtocol.notifyUuid] != null) ||
+        (_chars[KingSmithProtocol.serviceUuid]?[KingSmithProtocol.writeUuid] != null);
+
+    final hasHuaweiLock = _chars[FtmsProtocol.serviceUuid]?[FtmsProtocol.huaweiExtensionUuid] != null;
+    final upperName = (connectedDeviceName ?? '').toUpperCase();
+    final isFitShowNamed = upperName.startsWith('FS-') || upperName.startsWith('LJJ-');
+
+    final found = <TreadmillProtocol>[];
+    if (hasFitShow && (isFitShowNamed || hasHuaweiLock)) {
+      found.add(TreadmillProtocol.fitShow);
+      if (hasFtms) found.add(TreadmillProtocol.ftms);
+      if (hasKingSmith) found.add(TreadmillProtocol.kingSmith);
+    } else {
+      if (hasFtms) found.add(TreadmillProtocol.ftms);
+      if (hasFitShow) found.add(TreadmillProtocol.fitShow);
+      if (hasKingSmith) found.add(TreadmillProtocol.kingSmith);
+    }
+
+    // Read FTMS speed range & features up front when available
+    await _readIfReadable(FtmsProtocol.serviceUuid, FtmsProtocol.speedRangeUuid);
+    await _readIfReadable(FtmsProtocol.serviceUuid, FtmsProtocol.featureUuid);
+    await _readIfReadable('180A', '2A29');
+    await _readIfReadable('180A', '2A24');
+    await _readIfReadable('180A', '2A25');
+
+    availableProtocols = found;
+    activeProtocol = found.isNotEmpty ? found.first : TreadmillProtocol.unknown;
+    _log(
+      'INFO',
+      'Detected protocols: ${found.isEmpty ? 'None' : found.map((p) => p.shortName).join(', ')}; using ${activeProtocol.shortName}',
+    );
+    _notify();
+    await _activateProtocol(activeProtocol);
+  }
+
+  Future<void> _readIfReadable(String service, String charUuid) async {
+    final ch = _chars[service]?[charUuid];
+    if (ch == null || !ch.properties.read) return;
+    try {
+      final data = await ch.read();
+      _handleValue(service, charUuid, data);
+    } catch (e) {
+      _log('ERR', 'Read $service/$charUuid failed: $e');
+    }
+  }
+
+  Future<void> _subscribe(String service, String charUuid) async {
+    final ch = _chars[service]?[charUuid];
+    if (ch == null || (!ch.properties.notify && !ch.properties.indicate)) {
+      return;
+    }
+    try {
+      final sub = ch.onValueReceived.listen(
+        (data) => _handleValue(service, charUuid, data),
+      );
+      _notifySubs.add(sub);
+      await ch.setNotifyValue(true);
+      _log('INFO', 'Notifications enabled on $charUuid');
+    } catch (e) {
+      _log('ERR', 'Notify error on $charUuid: $e');
+    }
+  }
+
+  Future<void> _activateProtocol(TreadmillProtocol proto) async {
+    final gen = _activationGeneration;
+    _pollTimer?.cancel();
+    _pollTimer = null;
+
+    switch (proto) {
+      case TreadmillProtocol.fitShow:
+        await _subscribe(FitShowProtocol.serviceUuid, FitShowProtocol.notifyUuid);
+        if (gen != _activationGeneration || !isConnected) return;
+        final initSequence = <(List<int>, String)>[
+          (FitShowProtocol.initUserCommand(), 'FitShow Init User'),
+          (FitShowProtocol.infoModelCommand(), 'FitShow Init Model'),
+          (FitShowProtocol.infoSpeedCommand(), 'FitShow Query Speed Range'),
+          (FitShowProtocol.infoInclineCommand(), 'FitShow Query Incline/Pause'),
+        ];
+        for (final (bytes, label) in initSequence) {
+          if (gen != _activationGeneration || !isConnected) return;
+          await _write(
+            bytes,
+            service: FitShowProtocol.serviceUuid,
+            charUuid: FitShowProtocol.writeUuid,
+            label: label,
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+        }
+        if (gen != _activationGeneration || !isConnected) return;
+        _log('INFO', 'Started FitShow polling (0.5s)');
+        _pollTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+          if (!isConnected || activeProtocol != TreadmillProtocol.fitShow) return;
+          unawaited(_write(
+            FitShowProtocol.statusPollCommand(),
+            service: FitShowProtocol.serviceUuid,
+            charUuid: FitShowProtocol.writeUuid,
+            label: 'FitShow Poll',
+            logTx: false,
+          ));
+        });
+
+      case TreadmillProtocol.ftms:
+        await _subscribe(FtmsProtocol.serviceUuid, FtmsProtocol.treadmillDataUuid);
+        await _subscribe(FtmsProtocol.serviceUuid, FtmsProtocol.machineStatusUuid);
+        await _subscribe(FtmsProtocol.serviceUuid, FtmsProtocol.controlPointUuid);
+        if (gen != _activationGeneration || !isConnected) return;
+        await _write(
+          FtmsProtocol.requestControlCommand(),
+          service: FtmsProtocol.serviceUuid,
+          charUuid: FtmsProtocol.controlPointUuid,
+          label: 'FTMS Request Control',
+        );
+
+      case TreadmillProtocol.kingSmith:
+        await _subscribe(KingSmithProtocol.serviceUuid, KingSmithProtocol.notifyUuid);
+        if (gen != _activationGeneration || !isConnected) return;
+        _log('INFO', 'Started KingSmith polling (1.0s)');
+        _pollTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+          if (!isConnected || activeProtocol != TreadmillProtocol.kingSmith) return;
+          unawaited(_write(
+            KingSmithProtocol.queryStatusCommand(),
+            service: KingSmithProtocol.serviceUuid,
+            charUuid: KingSmithProtocol.writeUuid,
+            label: 'KingSmith Poll',
+            logTx: false,
+          ));
+        });
+
+      case TreadmillProtocol.unknown:
+        _log('INFO', 'No known protocol matched. Use BLE Inspector to copy diagnostics.');
+    }
+    _notify();
+  }
+
+  // MARK: - Controls
+
+  Future<void> start() async {
+    if (!isConnected) return;
+    lastError = null;
+
+    switch (activeProtocol) {
+      case TreadmillProtocol.fitShow:
+        final shouldResume =
+            telemetry.runState == TreadmillRunState.paused &&
+                _fitShowSupportsPauseV11;
+        _fitShowStartFallbackTimer?.cancel();
+        final requestedSpeed = targetSpeedKmh;
+        _fitShowPendingTargetSpeedKmh = requestedSpeed;
+        telemetry = telemetry.copyWith(runState: TreadmillRunState.starting);
+        _notify();
+
+        if (shouldResume) {
+          await _write(
+            FitShowProtocol.resumeV11Command(),
+            service: FitShowProtocol.serviceUuid,
+            charUuid: FitShowProtocol.writeUuid,
+            label: 'FitShow Resume',
+          );
+        } else {
+          await _write(
+            FitShowProtocol.startCommand(),
+            service: FitShowProtocol.serviceUuid,
+            charUuid: FitShowProtocol.writeUuid,
+            label: 'FitShow Start',
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          if (!isConnected ||
+              activeProtocol != TreadmillProtocol.fitShow ||
+              telemetry.runState != TreadmillRunState.starting) {
+            return;
+          }
+          await _write(
+            FitShowProtocol.setTargetSpeedCommand(
+              requestedSpeed,
+              incline: 0,
+              range: speedRange,
+            ),
+            service: FitShowProtocol.serviceUuid,
+            charUuid: FitShowProtocol.writeUuid,
+            label: 'FitShow Run ${requestedSpeed.toStringAsFixed(1)} km/h',
+          );
+          _fitShowStartFallbackTimer = Timer(const Duration(milliseconds: 2500), () {
+            if (!isConnected ||
+                activeProtocol != TreadmillProtocol.fitShow ||
+                telemetry.runState != TreadmillRunState.starting) {
+              return;
+            }
+            _log('INFO', 'Still in START state after 2.5s; trying Resume (0x53 0x09)');
+            unawaited(_write(
+              FitShowProtocol.resumeV11Command(),
+              service: FitShowProtocol.serviceUuid,
+              charUuid: FitShowProtocol.writeUuid,
+              label: 'FitShow Start Fallback',
+            ));
+          });
+        }
+
+      case TreadmillProtocol.ftms:
+        if (_ftmsControlGranted) {
+          await _sendFtmsStartSequence();
+        } else {
+          _pendingFtmsStart = true;
+          await _write(
+            FtmsProtocol.requestControlCommand(),
+            service: FtmsProtocol.serviceUuid,
+            charUuid: FtmsProtocol.controlPointUuid,
+            label: 'FTMS Request Control',
+          );
+          _ftmsStartFallbackTimer?.cancel();
+          _ftmsStartFallbackTimer = Timer(const Duration(milliseconds: 250), () {
+            if (_pendingFtmsStart) {
+              _log('INFO', 'FTMS control response timed out; sending Start anyway');
+              unawaited(_sendFtmsStartSequence());
+            }
+          });
+        }
+
+      case TreadmillProtocol.kingSmith:
+        telemetry = telemetry.copyWith(runState: TreadmillRunState.starting);
+        _notify();
+        await _write(
+          KingSmithProtocol.manualModeCommand(),
+          service: KingSmithProtocol.serviceUuid,
+          charUuid: KingSmithProtocol.writeUuid,
+          label: 'KingSmith Manual Mode',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        await _write(
+          KingSmithProtocol.startCommand(),
+          service: KingSmithProtocol.serviceUuid,
+          charUuid: KingSmithProtocol.writeUuid,
+          label: 'KingSmith Start',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        await setSpeed(targetSpeedKmh);
+
+      case TreadmillProtocol.unknown:
+        lastError = 'No supported protocol detected.';
+        _notify();
+    }
+  }
+
+  Future<void> _sendFtmsStartSequence() async {
+    _pendingFtmsStart = false;
+    _ftmsStartFallbackTimer?.cancel();
+    telemetry = telemetry.copyWith(runState: TreadmillRunState.starting);
+    _notify();
+    await _write(
+      FtmsProtocol.startOrResumeCommand(),
+      service: FtmsProtocol.serviceUuid,
+      charUuid: FtmsProtocol.controlPointUuid,
+      label: 'FTMS Start',
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    if (!isConnected || activeProtocol != TreadmillProtocol.ftms) return;
+    await _write(
+      FtmsProtocol.setTargetSpeedCommand(targetSpeedKmh, range: speedRange),
+      service: FtmsProtocol.serviceUuid,
+      charUuid: FtmsProtocol.controlPointUuid,
+      label: 'FTMS Speed ${targetSpeedKmh.toStringAsFixed(1)} km/h',
+    );
+  }
+
+  Future<void> pause() async {
+    if (!isConnected) return;
+    _fitShowStartFallbackTimer?.cancel();
+    _fitShowPendingTargetSpeedKmh = null;
+    telemetry = telemetry.copyWith(runState: TreadmillRunState.paused);
+    _notify();
+
+    switch (activeProtocol) {
+      case TreadmillProtocol.fitShow:
+        await _write(
+          FitShowProtocol.pauseCommand(supportsV11: _fitShowSupportsPauseV11),
+          service: FitShowProtocol.serviceUuid,
+          charUuid: FitShowProtocol.writeUuid,
+          label: 'FitShow Pause',
+        );
+      case TreadmillProtocol.ftms:
+        await _write(
+          FtmsProtocol.pauseCommand(),
+          service: FtmsProtocol.serviceUuid,
+          charUuid: FtmsProtocol.controlPointUuid,
+          label: 'FTMS Pause',
+        );
+      case TreadmillProtocol.kingSmith:
+        await _write(
+          KingSmithProtocol.stopCommand(),
+          service: KingSmithProtocol.serviceUuid,
+          charUuid: KingSmithProtocol.writeUuid,
+          label: 'KingSmith Pause/Stop',
+        );
+      case TreadmillProtocol.unknown:
+        break;
+    }
+  }
+
+  Future<void> stop() async {
+    if (!isConnected) return;
+    _pendingFtmsStart = false;
+    _ftmsStartFallbackTimer?.cancel();
+    _fitShowStartFallbackTimer?.cancel();
+    _fitShowPendingTargetSpeedKmh = null;
+    telemetry = telemetry.copyWith(runState: TreadmillRunState.stopping);
+    _notify();
+
+    switch (activeProtocol) {
+      case TreadmillProtocol.fitShow:
+        await _write(
+          FitShowProtocol.stopCommand(),
+          service: FitShowProtocol.serviceUuid,
+          charUuid: FitShowProtocol.writeUuid,
+          label: 'FitShow Stop',
+        );
+      case TreadmillProtocol.ftms:
+        await _write(
+          FtmsProtocol.stopCommand(),
+          service: FtmsProtocol.serviceUuid,
+          charUuid: FtmsProtocol.controlPointUuid,
+          label: 'FTMS Stop',
+        );
+      case TreadmillProtocol.kingSmith:
+        await _write(
+          KingSmithProtocol.stopCommand(),
+          service: KingSmithProtocol.serviceUuid,
+          charUuid: KingSmithProtocol.writeUuid,
+          label: 'KingSmith Stop',
+        );
+      case TreadmillProtocol.unknown:
+        break;
+    }
+  }
+
+  Future<void> setSpeed(double kmh) async {
+    final clamped = speedRange.clamp(kmh);
+    targetSpeedKmh = (clamped * 10.0).round() / 10.0;
+    _notify();
+    if (!isConnected) return;
+
+    switch (activeProtocol) {
+      case TreadmillProtocol.fitShow:
+        await _write(
+          FitShowProtocol.setTargetSpeedCommand(
+            targetSpeedKmh,
+            incline: telemetry.inclinePercent.round(),
+            range: speedRange,
+          ),
+          service: FitShowProtocol.serviceUuid,
+          charUuid: FitShowProtocol.writeUuid,
+          label: 'FitShow Speed ${targetSpeedKmh.toStringAsFixed(1)} km/h',
+        );
+      case TreadmillProtocol.ftms:
+        await _write(
+          FtmsProtocol.setTargetSpeedCommand(targetSpeedKmh, range: speedRange),
+          service: FtmsProtocol.serviceUuid,
+          charUuid: FtmsProtocol.controlPointUuid,
+          label: 'FTMS Speed ${targetSpeedKmh.toStringAsFixed(1)} km/h',
+        );
+      case TreadmillProtocol.kingSmith:
+        await _write(
+          KingSmithProtocol.setSpeedCommand(targetSpeedKmh, range: speedRange),
+          service: KingSmithProtocol.serviceUuid,
+          charUuid: KingSmithProtocol.writeUuid,
+          label: 'KingSmith Speed ${targetSpeedKmh.toStringAsFixed(1)} km/h',
+        );
+      case TreadmillProtocol.unknown:
+        break;
+    }
+  }
+
+  Future<void> adjustSpeed(double deltaDisplay) async {
+    final currentDisplay = speedUnit.toDisplay(targetSpeedKmh);
+    final nextDisplay = (currentDisplay + deltaDisplay).clamp(0.0, 99.0);
+    await setSpeed(speedUnit.toKmh(nextDisplay));
+  }
+
+  Future<void> _write(
+    List<int> bytes, {
+    required String service,
+    required String charUuid,
+    required String label,
+    bool logTx = true,
+  }) async {
+    final ch = _chars[service.toUpperCase()]?[charUuid.toUpperCase()];
+    if (ch == null) {
+      _log('ERR', '$label: characteristic $service/$charUuid not found');
+      _notify();
+      return;
+    }
+    final withoutResponse = !ch.properties.write;
+    if (logTx) {
+      final mode = withoutResponse ? 'no-resp' : 'resp';
+      _log('TX', '[$label] $charUuid ($mode): ${hexString(bytes)}');
+      _notify();
+    }
+    try {
+      await ch.write(bytes, withoutResponse: withoutResponse);
+    } catch (e) {
+      _log('ERR', 'Write failed on $charUuid: $e');
+      lastError = 'Write failed: $e';
+      _notify();
+    }
+  }
+
+  void _handleValue(String service, String charUuid, List<int> data) {
+    final key = '$service/$charUuid';
+    final isStreaming = key == 'FFF0/FFF1' || key == '1826/2ACD';
+    final isFitShowNonStatus =
+        key == 'FFF0/FFF1' && data.length >= 2 && data[1] != 0x51;
+
+    final prev = _lastLoggedRx[key];
+    final changed = prev == null || !listEquals(prev, data);
+    if (!isStreaming || isFitShowNonStatus || changed) {
+      _lastLoggedRx[key] = List<int>.from(data);
+      _log('RX', '$key: ${hexString(data)}');
+    }
+
+    if (service == '180A') {
+      readableCharacteristics[key] = _formatReadable(data);
+    } else if (service == FtmsProtocol.serviceUuid &&
+        charUuid == FtmsProtocol.featureUuid) {
+      final desc = FtmsProtocol.decodeFeatures(data);
+      readableCharacteristics[key] = desc;
+      _log('INFO', 'FTMS Features: $desc');
+    } else if (service == FtmsProtocol.serviceUuid &&
+        charUuid == FtmsProtocol.speedRangeUuid) {
+      final decoded = FtmsProtocol.decodeSupportedSpeedRange(data);
+      if (decoded != null) {
+        speedRange = decoded;
+        targetSpeedKmh = decoded.clamp(targetSpeedKmh);
+        _log(
+          'INFO',
+          'FTMS Speed Range: ${decoded.minKmh.toStringAsFixed(2)}–${decoded.maxKmh.toStringAsFixed(2)} km/h',
+        );
+      }
+    } else if (service == FtmsProtocol.serviceUuid &&
+        charUuid == FtmsProtocol.treadmillDataUuid) {
+      telemetry = FtmsProtocol.decodeTreadmillData(data, telemetry);
+    } else if (service == FtmsProtocol.serviceUuid &&
+        charUuid == FtmsProtocol.machineStatusUuid) {
+      final state = FtmsProtocol.decodeMachineStatus(data);
+      if (state != null) {
+        telemetry = telemetry.copyWith(
+          runState: state,
+          speedKmh: state == TreadmillRunState.idle ? 0 : telemetry.speedKmh,
+        );
+      }
+    } else if (service == FtmsProtocol.serviceUuid &&
+        charUuid == FtmsProtocol.controlPointUuid) {
+      final resp = FtmsProtocol.decodeControlPointResponse(data);
+      if (resp != null) {
+        final desc = FtmsProtocol.resultDescription(resp.resultCode);
+        _log(
+          'INFO',
+          'FTMS CP resp op=0x${resp.requestOpCode.toRadixString(16).padLeft(2, '0').toUpperCase()} -> $desc',
+        );
+        if (resp.requestOpCode == FtmsProtocol.opRequestControl &&
+            resp.resultCode == FtmsProtocol.resultSuccess) {
+          _ftmsControlGranted = true;
+          if (_pendingFtmsStart) {
+            unawaited(_sendFtmsStartSequence());
+          }
+        } else if (resp.resultCode != FtmsProtocol.resultSuccess) {
+          lastError =
+              'Treadmill rejected op 0x${resp.requestOpCode.toRadixString(16).padLeft(2, '0').toUpperCase()}: $desc';
+        }
+      }
+    } else if (service == FitShowProtocol.serviceUuid &&
+        charUuid == FitShowProtocol.notifyUuid) {
+      final info = FitShowProtocol.decodeInfoFrame(data);
+      if (info is FitShowSpeedRangeInfo) {
+        speedRange = info.range;
+        targetSpeedKmh = info.range.clamp(targetSpeedKmh);
+        _log(
+          'INFO',
+          'FitShow Speed Range: ${info.range.minKmh.toStringAsFixed(1)}–${info.range.maxKmh.toStringAsFixed(1)} km/h',
+        );
+      } else if (info is FitShowInclineInfo) {
+        _fitShowSupportsPauseV11 = info.supportsPauseV11;
+        _log(
+          'INFO',
+          'FitShow Incline: ${info.minIncline}–${info.maxIncline}, v1.1 Pause: ${info.supportsPauseV11}',
+        );
+      } else {
+        final updated = FitShowProtocol.decodeFrame(data, telemetry);
+        if (updated != null) {
+          telemetry = updated;
+          if (telemetry.runState == TreadmillRunState.running) {
+            _fitShowStartFallbackTimer?.cancel();
+            final pending = _fitShowPendingTargetSpeedKmh;
+            if (pending != null) {
+              _fitShowPendingTargetSpeedKmh = null;
+              if ((telemetry.speedKmh - pending).abs() >= 0.1) {
+                unawaited(setSpeed(pending));
+              }
+            }
+          } else if (telemetry.runState == TreadmillRunState.idle ||
+              telemetry.runState == TreadmillRunState.stopping ||
+              telemetry.runState == TreadmillRunState.error) {
+            _fitShowStartFallbackTimer?.cancel();
+            _fitShowPendingTargetSpeedKmh = null;
+          }
+        }
+      }
+    } else if (service == KingSmithProtocol.serviceUuid &&
+        charUuid == KingSmithProtocol.notifyUuid) {
+      final updated = KingSmithProtocol.decodeStatusFrame(data, telemetry);
+      if (updated != null) {
+        telemetry = updated;
+      }
+    }
+
+    _notify();
+  }
+
+  List<String> _propertyNames(CharacteristicProperties props) {
+    final result = <String>[];
+    if (props.read) result.add('read');
+    if (props.write) result.add('write');
+    if (props.writeWithoutResponse) result.add('writeNoResp');
+    if (props.notify) result.add('notify');
+    if (props.indicate) result.add('indicate');
+    return result;
+  }
+
+  String _formatReadable(List<int> data) {
+    final hex = hexString(data);
+    final trimmed = List<int>.from(data);
+    while (trimmed.isNotEmpty && trimmed.last == 0) {
+      trimmed.removeLast();
+    }
+    if (trimmed.isNotEmpty && trimmed.every((b) => b >= 0x20 && b <= 0x7E)) {
+      return '"${ascii.decode(trimmed)}" ($hex)';
+    }
+    return hex;
+  }
+
+  String buildDiagnosticsReport() {
+    final buf = StringBuffer();
+    buf.writeln('=== Treadmill Control (Flutter) Diagnostics ===');
+    buf.writeln('Device: ${connectedDeviceName ?? 'Not connected'}');
+    buf.writeln('Bluetooth State: $adapterStateLabel');
+    buf.writeln('Active Protocol: ${activeProtocol.displayName}');
+    buf.writeln(
+      'Available Protocols: ${availableProtocols.map((p) => p.displayName).join(', ')}',
+    );
+    buf.writeln(
+      'Speed Range: ${speedRange.minKmh.toStringAsFixed(2)}–${speedRange.maxKmh.toStringAsFixed(2)} km/h (step ${speedRange.incrementKmh.toStringAsFixed(2)})',
+    );
+    buf.writeln('');
+    buf.writeln('--- Device Info & Features ---');
+    if (readableCharacteristics.isEmpty) {
+      buf.writeln('(none read)');
+    } else {
+      final keys = readableCharacteristics.keys.toList()..sort();
+      for (final k in keys) {
+        buf.writeln('$k: ${readableCharacteristics[k]}');
+      }
+    }
+    buf.writeln('');
+    buf.writeln('--- GATT Services ---');
+    for (final svc in discoveredGatt) {
+      buf.writeln('Service ${svc.uuid}');
+      for (final ch in svc.characteristics) {
+        buf.writeln('  • ${ch.uuid} [${ch.properties.join(', ')}]');
+      }
+    }
+    buf.writeln('');
+    buf.writeln('--- Recent Logs (last 60) ---');
+    final slice = logs.length > 60 ? logs.sublist(logs.length - 60) : logs;
+    for (final entry in slice) {
+      final t = entry.timestamp;
+      final ts =
+          '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:${t.second.toString().padLeft(2, '0')}.${t.millisecond.toString().padLeft(3, '0')}';
+      buf.writeln('[$ts] ${entry.direction}: ${entry.message}');
+    }
+    return buf.toString();
+  }
+
+  Future<void> copyDiagnosticsToClipboard() async {
+    await Clipboard.setData(ClipboardData(text: buildDiagnosticsReport()));
+    _log('INFO', 'Copied diagnostics report to clipboard');
+    _notify();
+  }
+}

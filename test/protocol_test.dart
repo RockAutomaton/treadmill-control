@@ -1,0 +1,197 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:treadmill_control/models/treadmill_types.dart';
+import 'package:treadmill_control/protocols/fitshow_protocol.dart';
+import 'package:treadmill_control/protocols/ftms_protocol.dart';
+import 'package:treadmill_control/protocols/kingsmith_protocol.dart';
+
+void main() {
+  group('FitShowProtocol', () {
+    test('encodes exact verified command frames', () {
+      expect(FitShowProtocol.statusPollCommand(), [0x02, 0x51, 0x51, 0x03]);
+      expect(
+        FitShowProtocol.initUserCommand(),
+        [0x02, 0x53, 0x00, 0x00, 0x00, 0x6E, 0x1E, 0x46, 0x65, 0x03],
+      );
+      expect(
+        FitShowProtocol.infoSpeedCommand(),
+        [0x02, 0x50, 0x02, 0x52, 0x03],
+      );
+      expect(
+        FitShowProtocol.infoInclineCommand(),
+        [0x02, 0x50, 0x03, 0x53, 0x03],
+      );
+      expect(
+        FitShowProtocol.startCommand(),
+        [0x02, 0x53, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x52, 0x03],
+      );
+      expect(FitShowProtocol.resumeV11Command(), [0x02, 0x53, 0x09, 0x5A, 0x03]);
+      expect(FitShowProtocol.pauseCommand(supportsV11: false), [0x02, 0x53, 0x06, 0x55, 0x03]);
+      expect(FitShowProtocol.pauseCommand(supportsV11: true), [0x02, 0x53, 0x0A, 0x59, 0x03]);
+      expect(FitShowProtocol.stopCommand(), [0x02, 0x53, 0x03, 0x50, 0x03]);
+      expect(
+        FitShowProtocol.setTargetSpeedCommand(3.2, incline: 4),
+        [0x02, 0x53, 0x02, 0x20, 0x04, 0x75, 0x03],
+      );
+    });
+
+    test('decodes info frames and status frames safely', () {
+      final speedInfo = FitShowProtocol.decodeInfoFrame(
+        FitShowProtocol.wrapFrame([0x50, 0x02, 0x3C, 0x0A, 0x00]),
+      );
+      expect(speedInfo, isA<FitShowSpeedRangeInfo>());
+      final range = (speedInfo! as FitShowSpeedRangeInfo).range;
+      expect(range.minKmh, closeTo(1.0, 0.001));
+      expect(range.maxKmh, closeTo(6.0, 0.001));
+
+      final inclineInfo = FitShowProtocol.decodeInfoFrame(
+        FitShowProtocol.wrapFrame([0x50, 0x03, 0x04, 0x00, 0x02, 0x00]),
+      );
+      expect(inclineInfo, isA<FitShowInclineInfo>());
+      expect((inclineInfo! as FitShowInclineInfo).supportsPauseV11, isTrue);
+
+      final runningFrame = FitShowProtocol.wrapFrame(
+        [0x51, 0x03, 0x23, 0x04, 0x78, 0x00, 0xF4, 0x01, 0x2D, 0x00],
+      );
+      final decoded = FitShowProtocol.decodeFrame(
+        runningFrame,
+        const TreadmillTelemetry(),
+      );
+      expect(decoded, isNotNull);
+      expect(decoded!.runState, TreadmillRunState.running);
+      expect(decoded.speedKmh, closeTo(3.5, 0.001));
+      expect(decoded.elapsedSeconds, 120);
+      expect(decoded.distanceMeters, closeTo(500, 0.001));
+      expect(decoded.calories, 45);
+
+      final idle5 = FitShowProtocol.decodeFrame(
+        [0x02, 0x51, 0x00, 0x51, 0x03],
+        decoded,
+      );
+      expect(idle5!.runState, TreadmillRunState.idle);
+      expect(idle5.speedKmh, 0);
+
+      final start6 = FitShowProtocol.decodeFrame(
+        [0x02, 0x51, 0x02, 0x03, 0x50, 0x03],
+        idle5,
+      );
+      expect(start6!.runState, TreadmillRunState.starting);
+
+      final bad = List<int>.from(runningFrame)..[runningFrame.length - 2] ^= 0xFF;
+      expect(FitShowProtocol.decodeFrame(bad, const TreadmillTelemetry()), isNull);
+    });
+  });
+
+  group('FtmsProtocol', () {
+    test('encodes commands and decodes speed range and control responses', () {
+      expect(FtmsProtocol.requestControlCommand(), [0x00]);
+      expect(FtmsProtocol.startOrResumeCommand(), [0x07]);
+      expect(FtmsProtocol.stopCommand(), [0x08, 0x01]);
+      expect(FtmsProtocol.pauseCommand(), [0x08, 0x02]);
+      expect(
+        FtmsProtocol.setTargetSpeedCommand(
+          3.5,
+          range: const SpeedRange(minKmh: 0.5, maxKmh: 6.0, incrementKmh: 0.1),
+        ),
+        [0x02, 0x5E, 0x01],
+      );
+
+      final range = FtmsProtocol.decodeSupportedSpeedRange([0x64, 0x00, 0x58, 0x02, 0x0A, 0x00]);
+      expect(range!.minKmh, closeTo(1.0, 0.001));
+      expect(range.maxKmh, closeTo(6.0, 0.001));
+
+      final resp = FtmsProtocol.decodeControlPointResponse([0x80, 0x00, 0x05]);
+      expect(resp!.requestOpCode, 0x00);
+      expect(resp.resultCode, FtmsProtocol.resultControlNotPermitted);
+    });
+
+    test('decodes treadmill data with inverted More Data bit', () {
+      final bytes = [
+        0x84, 0x04, // Distance | Energy | Elapsed (bit 0 = 0 -> speed present)
+        0xA4, 0x01, // 4.20 km/h
+        0xDC, 0x05, 0x00, // 1500m
+        0x7B, 0x00, 0x00, 0x00, 0x00, // 123 kcal
+        0x31, 0x01, // 305s
+      ];
+      final decoded = FtmsProtocol.decodeTreadmillData(bytes, const TreadmillTelemetry());
+      expect(decoded.speedKmh, closeTo(4.2, 0.001));
+      expect(decoded.distanceMeters, closeTo(1500, 0.001));
+      expect(decoded.calories, 123);
+      expect(decoded.elapsedSeconds, 305);
+      expect(decoded.runState, TreadmillRunState.running);
+
+      final omittedSpeed = FtmsProtocol.decodeTreadmillData(
+        [0x05, 0x00, 0xE8, 0x03, 0x00],
+        decoded,
+      );
+      expect(omittedSpeed.speedKmh, closeTo(4.2, 0.001));
+      expect(omittedSpeed.distanceMeters, closeTo(1000, 0.001));
+
+      final sentinelEnergy = FtmsProtocol.decodeTreadmillData(
+        [0x81, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00],
+        decoded,
+      );
+      expect(sentinelEnergy.calories, 123);
+    });
+
+    test('decodes features safely', () {
+      final text = FtmsProtocol.decodeFeatures([0x04, 0x16, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00]);
+      expect(text, contains('SpeedTarget'));
+      expect(text, contains('Inclination'));
+      expect(text, contains('ElapsedTime'));
+      expect(FtmsProtocol.decodeFeatures([0x01]), contains('raw='));
+    });
+  });
+
+  group('KingSmithProtocol', () {
+    test('encodes commands and decodes status frame', () {
+      expect(KingSmithProtocol.queryStatusCommand(), [0xF7, 0xA2, 0x00, 0x00, 0xA2, 0xFD]);
+      expect(KingSmithProtocol.manualModeCommand(), [0xF7, 0xA2, 0x02, 0x01, 0xA5, 0xFD]);
+      expect(KingSmithProtocol.startCommand(), [0xF7, 0xA2, 0x04, 0x01, 0xA7, 0xFD]);
+      expect(KingSmithProtocol.stopCommand(), [0xF7, 0xA2, 0x01, 0x00, 0xA3, 0xFD]);
+      expect(KingSmithProtocol.setSpeedCommand(3.0), [0xF7, 0xA2, 0x01, 0x1E, 0xC1, 0xFD]);
+
+      final frame = List<int>.filled(20, 0);
+      frame[0] = 0xF8;
+      frame[1] = 0xA2;
+      frame[2] = 0x01;
+      frame[3] = 28;
+      frame[5] = 0x00;
+      frame[6] = 0x01;
+      frame[7] = 0x2C;
+      frame[10] = 45;
+      frame[19] = 0xFD;
+
+      final decoded = KingSmithProtocol.decodeStatusFrame(frame, const TreadmillTelemetry());
+      expect(decoded!.runState, TreadmillRunState.running);
+      expect(decoded.speedKmh, closeTo(2.8, 0.001));
+      expect(decoded.elapsedSeconds, 300);
+      expect(decoded.distanceMeters, closeTo(450, 0.001));
+    });
+  });
+
+  group('Helpers', () {
+    test('normalizes UUIDs, parses hex, converts units, detects treadmills', () {
+      expect(normalizeBleUuid('0000fff0-0000-1000-8000-00805f9b34fb'), 'FFF0');
+      expect(
+        normalizeBleUuid('d18d2c10-c44c-11e8-a355-529269fb1459'),
+        'D18D2C10-C44C-11E8-A355-529269FB1459',
+      );
+      expect(parseHexString('02 51 51 03'), [0x02, 0x51, 0x51, 0x03]);
+      expect(parseHexString('02 5'), isNull);
+      expect(SpeedUnit.mph.toDisplay(1.609344), closeTo(1.0, 0.001));
+      expect(SpeedUnit.kmh.formatPace(0.0), '--:--');
+      expect(SpeedUnit.kmh.formatPace(0.2), '--:--');
+      expect(SpeedUnit.kmh.formatPace(6.0), '10:00');
+      expect(SpeedUnit.kmh.formatPace(3.0), '20:00');
+      expect(SpeedUnit.mph.formatPace(1.609344), '60:00');
+      expect(
+        TreadmillDiscovery.isLikelyTreadmill(name: 'LJJ-07FDC3', advertisedServiceUuids: const []),
+        isTrue,
+      );
+      expect(
+        TreadmillDiscovery.isLikelyTreadmill(name: 'Headphones', advertisedServiceUuids: const ['180A']),
+        isFalse,
+      );
+    });
+  });
+}
