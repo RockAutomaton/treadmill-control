@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
@@ -189,6 +190,7 @@ class _HomeScreenState extends State<HomeScreen> {
               if (ble.isConnected) _triggerStop();
             },
             const SingleActivator(LogicalKeyboardKey.space): () {
+              if (_selectedTab != 0) return;
               if (!ble.isConnected ||
                   ble.activeProtocol == TreadmillProtocol.unknown) {
                 return;
@@ -200,30 +202,36 @@ class _HomeScreenState extends State<HomeScreen> {
               }
             },
             const SingleActivator(LogicalKeyboardKey.arrowUp): () {
+              if (_selectedTab != 0) return;
               if (ble.isConnected) _triggerAdjustSpeed(step);
             },
             const SingleActivator(LogicalKeyboardKey.arrowDown): () {
+              if (_selectedTab != 0) return;
               if (ble.isConnected) _triggerAdjustSpeed(-step);
             },
             const SingleActivator(LogicalKeyboardKey.arrowUp, shift: true): () {
+              if (_selectedTab != 0) return;
               if (ble.isConnected && ble.inclineRange.isSupported) {
                 HapticFeedback.selectionClick();
                 ble.adjustIncline(ble.inclineRange.incrementPercent);
               }
             },
             const SingleActivator(LogicalKeyboardKey.arrowDown, shift: true): () {
+              if (_selectedTab != 0) return;
               if (ble.isConnected && ble.inclineRange.isSupported) {
                 HapticFeedback.selectionClick();
                 ble.adjustIncline(-ble.inclineRange.incrementPercent);
               }
             },
             const SingleActivator(LogicalKeyboardKey.bracketRight): () {
+              if (_selectedTab != 0) return;
               if (ble.isConnected && ble.inclineRange.isSupported) {
                 HapticFeedback.selectionClick();
                 ble.adjustIncline(ble.inclineRange.incrementPercent);
               }
             },
             const SingleActivator(LogicalKeyboardKey.bracketLeft): () {
+              if (_selectedTab != 0) return;
               if (ble.isConnected && ble.inclineRange.isSupported) {
                 HapticFeedback.selectionClick();
                 ble.adjustIncline(-ble.inclineRange.incrementPercent);
@@ -895,7 +903,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     Text(
                       ble.isScanning
                           ? 'Keep your treadmill powered on and nearby.'
-                          : 'Control your FitShow, FTMS, or KingSmith treadmill locally with zero accounts or tracking.',
+                          : 'Control your FitShow, FTMS, KingSmith, Serial, Sole, or Domyos treadmill locally with zero accounts or tracking.',
                       textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                             color: cs.onSurfaceVariant,
@@ -1061,7 +1069,6 @@ class _HomeScreenState extends State<HomeScreen> {
     final brightness = Theme.of(context).brightness;
     final displaySpeed = ble.speedUnit.toDisplay(ble.telemetry.speedKmh);
     final displayTarget = ble.speedUnit.toDisplay(ble.targetSpeedKmh);
-    final minDisplay = ble.speedUnit.toDisplay(ble.speedRange.minKmh);
     final maxDisplay = ble.speedUnit.toDisplay(ble.speedRange.maxKmh);
     final maxKmh = ble.speedRange.maxKmh > 0 ? ble.speedRange.maxKmh : 6.0;
     final progress = (ble.telemetry.speedKmh / maxKmh).clamp(0.0, 1.0);
@@ -1100,86 +1107,90 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
             ),
             SizedBox(height: compact ? 8 : 14),
-            SizedBox(
-              width: compact ? 220 : 254,
-              height: compact ? 182 : 216,
-              child: TweenAnimationBuilder<double>(
-                tween: Tween<double>(end: progress),
-                duration: const Duration(milliseconds: 300),
-                curve: Curves.easeOutCubic,
-                builder: (context, animatedProgress, _) {
-                  return CustomPaint(
-                    painter: _SpeedGaugePainter(
-                      progress: animatedProgress,
-                      targetProgress: showTargetDot ? targetProgress : null,
-                      trackColor: cs.onSurface.withValues(alpha: 0.10),
-                      tickColor: cs.onSurface.withValues(alpha: 0.20),
-                      activeColor: gaugeColor,
-                      targetDotColor: cs.primary,
-                      glowActive: isRunning,
-                    ),
-                    child: Stack(
-                      children: [
-                        Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const SizedBox(height: 14),
-                              Text(
-                                displaySpeed.toStringAsFixed(1),
-                                style: TextStyle(
-                                  fontSize: compact ? 52 : 60,
-                                  fontWeight: FontWeight.w800,
-                                  height: 1.0,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
+            Semantics(
+              label:
+                  'Current speed ${displaySpeed.toStringAsFixed(1)} ${ble.speedUnit.label}, target ${displayTarget.toStringAsFixed(1)} ${ble.speedUnit.label}',
+              child: SizedBox(
+                width: compact ? 220 : 254,
+                height: compact ? 182 : 216,
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween<double>(end: progress),
+                  duration: const Duration(milliseconds: 300),
+                  curve: Curves.easeOutCubic,
+                  builder: (context, animatedProgress, _) {
+                    return CustomPaint(
+                      painter: _SpeedGaugePainter(
+                        progress: animatedProgress,
+                        targetProgress: showTargetDot ? targetProgress : null,
+                        trackColor: cs.onSurface.withValues(alpha: 0.10),
+                        tickColor: cs.onSurface.withValues(alpha: 0.20),
+                        activeColor: gaugeColor,
+                        targetDotColor: cs.primary,
+                        glowActive: isRunning,
+                      ),
+                      child: Stack(
+                        children: [
+                          Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const SizedBox(height: 14),
+                                Text(
+                                  displaySpeed.toStringAsFixed(1),
+                                  style: TextStyle(
+                                    fontSize: compact ? 52 : 60,
+                                    fontWeight: FontWeight.w800,
+                                    height: 1.0,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                ble.speedUnit.label,
-                                style: (compact
-                                        ? Theme.of(context).textTheme.titleSmall
-                                        : Theme.of(context).textTheme.titleMedium)
-                                    ?.copyWith(
-                                      color: cs.onSurfaceVariant,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Positioned(
-                          left: 22,
-                          bottom: 6,
-                          child: Text(
-                            minDisplay.toStringAsFixed(1),
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w600,
-                              color: cs.onSurfaceVariant,
-                              fontFeatures: const [FontFeature.tabularFigures()],
+                                const SizedBox(height: 6),
+                                Text(
+                                  ble.speedUnit.label,
+                                  style: (compact
+                                          ? Theme.of(context).textTheme.titleSmall
+                                          : Theme.of(context).textTheme.titleMedium)
+                                      ?.copyWith(
+                                        color: cs.onSurfaceVariant,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                ),
+                              ],
                             ),
                           ),
-                        ),
-                        Positioned(
-                          right: 22,
-                          bottom: 6,
-                          child: Text(
-                            maxDisplay.toStringAsFixed(1),
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w600,
-                              color: cs.onSurfaceVariant,
-                              fontFeatures: const [FontFeature.tabularFigures()],
+                          Positioned(
+                            left: 22,
+                            bottom: 6,
+                            child: Text(
+                              '0.0',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: cs.onSurfaceVariant,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
+                          Positioned(
+                            right: 22,
+                            bottom: 6,
+                            child: Text(
+                              maxDisplay.toStringAsFixed(1),
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: cs.onSurfaceVariant,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
               ),
             ),
             const SizedBox(height: 4),
@@ -1511,32 +1522,43 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 8,
               children: [
-                Text(
-                  'Speed Control',
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        'Speed Control',
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
                       ),
-                ),
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: cs.primary.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    'Target ${currentDisplay.toStringAsFixed(1)} ${ble.speedUnit.label}',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      color: cs.primary,
-                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
-                  ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: cs.primary.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        'Target ${currentDisplay.toStringAsFixed(1)} ${ble.speedUnit.label}',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: cs.primary,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                const Spacer(),
                 SegmentedButton<bool>(
                   segments: const [
                     ButtonSegment(value: true, label: Text('0.1')),
@@ -1554,16 +1576,11 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: 12),
             Row(
               children: [
-                FilledButton.tonal(
-                  onPressed: ble.isConnected ? () => _triggerAdjustSpeed(-step) : null,
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(52, 48),
-                    padding: EdgeInsets.zero,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                  child: const Icon(Icons.remove_rounded, size: 24),
+                _HoldRepeatButton(
+                  enabled: ble.isConnected,
+                  semanticLabel: 'Decrease speed',
+                  icon: Icons.remove_rounded,
+                  onStep: () => _triggerAdjustSpeed(-step),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -1618,16 +1635,11 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                FilledButton.tonal(
-                  onPressed: ble.isConnected ? () => _triggerAdjustSpeed(step) : null,
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(52, 48),
-                    padding: EdgeInsets.zero,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                  child: const Icon(Icons.add_rounded, size: 24),
+                _HoldRepeatButton(
+                  enabled: ble.isConnected,
+                  semanticLabel: 'Increase speed',
+                  icon: Icons.add_rounded,
+                  onStep: () => _triggerAdjustSpeed(step),
                 ),
               ],
             ),
@@ -1664,6 +1676,9 @@ class _HomeScreenState extends State<HomeScreen> {
     final step = range.incrementPercent;
     final decimals = step < 1.0 ? 1 : 0;
     final current = ble.targetInclinePercent.clamp(range.minPercent, range.maxPercent);
+    final live = ble.telemetry.inclinePercent;
+    final isRamping = ble.telemetry.runState == TreadmillRunState.running &&
+        (live - current).abs() >= 0.05;
     final presets = range.presets;
 
     return Card(
@@ -1690,7 +1705,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(
-                    'Target ${current.toStringAsFixed(decimals)}%',
+                    isRamping
+                        ? '${live.toStringAsFixed(decimals)}% → ${current.toStringAsFixed(decimals)}%'
+                        : 'Target ${current.toStringAsFixed(decimals)}%',
                     style: TextStyle(
                       fontSize: 10.5,
                       fontWeight: FontWeight.w700,
@@ -1713,21 +1730,25 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: 12),
             Row(
               children: [
-                FilledButton.tonal(
-                  onPressed: ble.isConnected
-                      ? () {
-                          HapticFeedback.selectionClick();
-                          ble.adjustIncline(-step);
-                        }
-                      : null,
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(52, 48),
-                    padding: EdgeInsets.zero,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
+                Semantics(
+                  button: true,
+                  label: 'Decrease incline',
+                  child: FilledButton.tonal(
+                    onPressed: ble.isConnected
+                        ? () {
+                            HapticFeedback.selectionClick();
+                            ble.adjustIncline(-step);
+                          }
+                        : null,
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(52, 48),
+                      padding: EdgeInsets.zero,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
                     ),
+                    child: const Icon(Icons.remove_rounded, size: 24),
                   ),
-                  child: const Icon(Icons.remove_rounded, size: 24),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -1778,21 +1799,25 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                FilledButton.tonal(
-                  onPressed: ble.isConnected
-                      ? () {
-                          HapticFeedback.selectionClick();
-                          ble.adjustIncline(step);
-                        }
-                      : null,
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(52, 48),
-                    padding: EdgeInsets.zero,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
+                Semantics(
+                  button: true,
+                  label: 'Increase incline',
+                  child: FilledButton.tonal(
+                    onPressed: ble.isConnected
+                        ? () {
+                            HapticFeedback.selectionClick();
+                            ble.adjustIncline(step);
+                          }
+                        : null,
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(52, 48),
+                      padding: EdgeInsets.zero,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
                     ),
+                    child: const Icon(Icons.add_rounded, size: 24),
                   ),
-                  child: const Icon(Icons.add_rounded, size: 24),
                 ),
               ],
             ),
@@ -1981,7 +2006,27 @@ class _HomeScreenState extends State<HomeScreen> {
                           icon: const Icon(Icons.delete_outline_rounded, size: 18),
                           tooltip: 'Delete',
                           visualDensity: VisualDensity.compact,
-                          onPressed: () => ble.deleteCustomWorkout(plan.id),
+                          onPressed: () {
+                            final idx = ble.customWorkouts
+                                .indexWhere((w) => w.id == plan.id);
+                            final removed = ble.deleteCustomWorkout(plan.id);
+                            if (removed == null || !mounted) return;
+                            ScaffoldMessenger.of(context)
+                              ..hideCurrentSnackBar()
+                              ..showSnackBar(
+                                SnackBar(
+                                  content: Text('Deleted "${removed.name}"'),
+                                  duration: const Duration(seconds: 4),
+                                  action: SnackBarAction(
+                                    label: 'Undo',
+                                    onPressed: () => ble.restoreCustomWorkout(
+                                      removed,
+                                      index: idx >= 0 ? idx : null,
+                                    ),
+                                  ),
+                                ),
+                              );
+                          },
                         ),
                       ],
                       FilledButton(
@@ -2272,5 +2317,81 @@ class _SpeedGaugePainter extends CustomPainter {
         oldDelegate.activeColor != activeColor ||
         oldDelegate.targetDotColor != targetDotColor ||
         oldDelegate.glowActive != glowActive;
+  }
+}
+
+class _HoldRepeatButton extends StatefulWidget {
+  const _HoldRepeatButton({
+    required this.enabled,
+    required this.semanticLabel,
+    required this.icon,
+    required this.onStep,
+  });
+
+  final bool enabled;
+  final String semanticLabel;
+  final IconData icon;
+  final VoidCallback onStep;
+
+  @override
+  State<_HoldRepeatButton> createState() => _HoldRepeatButtonState();
+}
+
+class _HoldRepeatButtonState extends State<_HoldRepeatButton> {
+  Timer? _repeatTimer;
+
+  void _startRepeating() {
+    if (!widget.enabled) return;
+    _repeatTimer?.cancel();
+    _repeatTimer = Timer.periodic(const Duration(milliseconds: 180), (_) {
+      if (!mounted || !widget.enabled) {
+        _stopRepeating();
+        return;
+      }
+      widget.onStep();
+    });
+  }
+
+  void _stopRepeating() {
+    _repeatTimer?.cancel();
+    _repeatTimer = null;
+  }
+
+  @override
+  void didUpdateWidget(covariant _HoldRepeatButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enabled) {
+      _stopRepeating();
+    }
+  }
+
+  @override
+  void dispose() {
+    _stopRepeating();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: widget.semanticLabel,
+      child: GestureDetector(
+        onLongPressStart: widget.enabled ? (_) => _startRepeating() : null,
+        onLongPressEnd: (_) => _stopRepeating(),
+        onLongPressCancel: _stopRepeating,
+        child: FilledButton.tonal(
+          onPressed: widget.enabled ? widget.onStep : null,
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(52, 48),
+            padding: EdgeInsets.zero,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+          ),
+          child: Icon(widget.icon, size: 24),
+        ),
+      ),
+    );
   }
 }

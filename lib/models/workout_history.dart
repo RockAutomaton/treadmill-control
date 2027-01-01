@@ -76,7 +76,14 @@ class WorkoutSessionRecord {
       'started_at,ended_at,workout_name,duration_seconds,distance_km,avg_speed_kmh,max_speed_kmh,calories,completed_plan,elevation_gain_m,max_incline_percent',
     );
     for (final r in records) {
-      final escapedName = '"${r.workoutName.replaceAll('"', '""')}"';
+      final rawName = r.workoutName;
+      final trimmedName = rawName.trimLeft();
+      final isFormula =
+          (rawName.isNotEmpty && (rawName[0] == '\t' || rawName[0] == '\r')) ||
+              (trimmedName.isNotEmpty &&
+                  const ['=', '+', '-', '@'].contains(trimmedName[0]));
+      final safeName = isFormula ? "'$rawName" : rawName;
+      final escapedName = '"${safeName.replaceAll('"', '""')}"';
       buf.writeln(
         [
           r.startedAt.toIso8601String(),

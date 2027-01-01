@@ -95,7 +95,16 @@ enum AppThemePreset {
           ),
       };
 
+  static final Map<(AppThemePreset, Brightness), ThemeData> _cache = {};
+
   ThemeData buildTheme(Brightness brightness) {
+    return _cache.putIfAbsent(
+      (this, brightness),
+      () => _buildThemeUncached(brightness),
+    );
+  }
+
+  ThemeData _buildThemeUncached(Brightness brightness) {
     final t = _tokens;
     final isDark = brightness == Brightness.dark;
     final isOledDark = isDark && this == AppThemePreset.oled;

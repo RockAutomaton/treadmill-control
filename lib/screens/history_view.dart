@@ -673,7 +673,27 @@ class HistoryView extends StatelessWidget {
                   icon: const Icon(Icons.delete_outline_rounded, size: 18),
                   tooltip: 'Delete entry',
                   visualDensity: VisualDensity.compact,
-                  onPressed: () => controller.deleteHistoryEntry(record.id),
+                  onPressed: () {
+                    final idx = controller.workoutHistory
+                        .indexWhere((r) => r.id == record.id);
+                    final removed = controller.deleteHistoryEntry(record.id);
+                    if (removed == null || !context.mounted) return;
+                    ScaffoldMessenger.of(context)
+                      ..hideCurrentSnackBar()
+                      ..showSnackBar(
+                        SnackBar(
+                          content: Text('Deleted "${removed.workoutName}"'),
+                          duration: const Duration(seconds: 4),
+                          action: SnackBarAction(
+                            label: 'Undo',
+                            onPressed: () => controller.restoreHistoryEntry(
+                              removed,
+                              index: idx >= 0 ? idx : null,
+                            ),
+                          ),
+                        ),
+                      );
+                  },
                 ),
               ],
             ),
@@ -767,27 +787,32 @@ class _DailyGoalCard extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         child: Row(
           children: [
-            SizedBox(
-              width: 48,
-              height: 48,
-              child: CustomPaint(
-                painter: _GoalRingPainter(
-                  progress: goal.progress,
-                  trackColor: cs.onSurface.withValues(alpha: 0.12),
-                  activeColor: cs.primary,
-                ),
-                child: Center(
-                  child: goal.metToday
-                      ? Icon(Icons.check_rounded, size: 22, color: cs.primary)
-                      : Text(
-                          '$pct%',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                            color: cs.primary,
-                            fontFeatures: const [FontFeature.tabularFigures()],
+            Semantics(
+              label: goal.metToday
+                  ? 'Daily goal reached: ${goal.todayMinutes} of ${goal.targetMinutes} minutes'
+                  : 'Daily goal progress: $pct percent, ${goal.todayMinutes} of ${goal.targetMinutes} minutes',
+              child: SizedBox(
+                width: 48,
+                height: 48,
+                child: CustomPaint(
+                  painter: _GoalRingPainter(
+                    progress: goal.progress,
+                    trackColor: cs.onSurface.withValues(alpha: 0.12),
+                    activeColor: cs.primary,
+                  ),
+                  child: Center(
+                    child: goal.metToday
+                        ? Icon(Icons.check_rounded, size: 22, color: cs.primary)
+                        : Text(
+                            '$pct%',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: cs.primary,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
                           ),
-                        ),
+                  ),
                 ),
               ),
             ),
@@ -913,13 +938,13 @@ class _SevenDayBarChart extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
+    final today = DateTime.utc(now.year, now.month, now.day);
 
     final days = List.generate(7, (i) => today.subtract(Duration(days: 6 - i)));
     final minutesByDay = List<int>.filled(7, 0);
 
     for (final r in records) {
-      final d = DateTime(r.startedAt.year, r.startedAt.month, r.startedAt.day);
+      final d = DateTime.utc(r.startedAt.year, r.startedAt.month, r.startedAt.day);
       final diff = today.difference(d).inDays;
       if (diff >= 0 && diff < 7) {
         minutesByDay[6 - diff] += (r.durationSeconds / 60.0).round();

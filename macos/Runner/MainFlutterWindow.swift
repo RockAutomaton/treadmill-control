@@ -51,6 +51,13 @@ private final class TreadmillMenuBarController {
     openItem.target = self
     menu.addItem(openItem)
 
+    let quitItem = NSMenuItem(
+      title: "Quit Treadmill Control",
+      action: #selector(NSApplication.terminate(_:)),
+      keyEquivalent: "q"
+    )
+    menu.addItem(quitItem)
+
     statusItem.menu = menu
     applyIcon(titleSuffix: nil)
 
@@ -84,9 +91,11 @@ private final class TreadmillMenuBarController {
     let connected = (args["connected"] as? Bool) ?? false
     let deviceName = (args["deviceName"] as? String) ?? ""
     let runStateLabel = (args["runStateLabel"] as? String) ?? "Idle"
+    let canStart = (args["canStart"] as? Bool) ?? (connected && !((args["isRunning"] as? Bool) ?? false))
     let isRunning = (args["isRunning"] as? Bool) ?? false
     let isPaused = (args["isPaused"] as? Bool) ?? false
     let speedLabel = (args["speedLabel"] as? String) ?? ""
+    let unitLabel = (args["unitLabel"] as? String) ?? "km/h"
     let elapsed = (args["elapsed"] as? String) ?? ""
 
     if connected {
@@ -96,8 +105,13 @@ private final class TreadmillMenuBarController {
       statusHeader.title = "Not connected"
     }
 
+    speedUpBig.title = "Speed +0.5 \(unitLabel)"
+    speedDownBig.title = "Speed −0.5 \(unitLabel)"
+    speedUpFine.title = "Speed +0.1 \(unitLabel)"
+    speedDownFine.title = "Speed −0.1 \(unitLabel)"
+
     startItem.title = isPaused ? "Resume" : "Start"
-    startItem.isEnabled = connected && !isRunning
+    startItem.isEnabled = canStart
     pauseItem.isEnabled = connected && isRunning
     stopItem.isEnabled = connected
     speedUpBig.isEnabled = connected
@@ -142,6 +156,7 @@ class MainFlutterWindow: NSWindow {
     let flutterViewController = FlutterViewController()
     self.contentViewController = flutterViewController
     self.title = "Treadmill Control"
+    self.isReleasedWhenClosed = false
     self.minSize = NSSize(width: 480, height: 600)
 
     let targetSize = NSSize(width: 1020, height: 720)

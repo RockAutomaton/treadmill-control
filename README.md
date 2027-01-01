@@ -33,7 +33,7 @@ Supports **Android (phones & tablets)**, **macOS**, and **iOS/iPadOS** with zero
 
 <p align="center">
   <img src="docs/screenshots/desktop-dashboard.png" alt="macOS Desktop Dashboard" width="900" /><br />
-  <sub><b>Desktop / Tablet Dashboard</b> with NavigationRail, segmented interval progress, live gauge, and inline protocol switcher</sub>
+  <sub><b>Desktop / Tablet Dashboard</b> with NavigationRail, segmented interval progress, and live gauge</sub>
 </p>
 
 ## Supported Protocols & Treadmills
@@ -59,7 +59,7 @@ Have a treadmill that doesn't work yet? Open **Settings & Diagnostics → Record
 - **Record Remote (15s)** — one-tap raw BLE packet capture for onboarding new treadmill models from their physical remote
 - **6 curated color themes** — Emerald (default), Ocean, Sunset Amber, Violet, Volt Lime, and pure OLED Black, each with System / Dark / Light modes (danger-red is reserved exclusively for Stop)
 - **Responsive UI** — single-column layout on phones, two-column dashboard with `NavigationRail` on tablets and macOS desktop
-- **Live telemetry** — animated speed gauge arc with tick marks, soft glow, and target marker; extra-large glanceable Time & Distance readouts, Pace (`min/km` or `min/mi`), and Calories
+- **Live telemetry** — animated speed gauge arc with tick marks, soft glow, and target marker; extra-large glanceable Time & Distance readouts, and Pace (`min/km` or `min/mi`)
 - **Timers & interval workouts** — quick countdown timers (`10m`–`60m` or custom) with auto-stop, built-in steady/interval/pyramid plans with visual speed profile bars, segmented progress indicator, and custom multi-interval editor
 - **Workout history, export & backup** — automatically saves walks of 10+ seconds locally with a 7-day activity bar chart, all-time summary, file export/share to **CSV**, **JSON backup & restore** (with duplicate detection), and **TCX** (for Strava, Garmin Connect & fitness apps), plus single-walk `.tcx` sharing
 - **Safety-first controls** — speed sliders, presets, and selecting a timer never start the belt from idle; Stop is always available while connected; safe confirmation dialog when disconnecting an active belt

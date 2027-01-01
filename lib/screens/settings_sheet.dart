@@ -250,6 +250,21 @@ class SettingsScreen extends StatelessWidget {
                                       profile.copyWith(disableIncline: v),
                                     ),
                                   ),
+                                  const Divider(height: 1),
+                                  ListTile(
+                                    leading: const Icon(Icons.speed_rounded),
+                                    title: const Text('Custom max speed'),
+                                    subtitle: Text(
+                                      profile.customMaxSpeedKmh != null
+                                          ? 'Custom (${controller.speedUnit.toDisplay(profile.customMaxSpeedKmh!).toStringAsFixed(1)} ${controller.speedUnit.label})'
+                                          : 'Auto (${controller.speedUnit.toDisplay(controller.speedRange.maxKmh).toStringAsFixed(1)} ${controller.speedUnit.label})',
+                                    ),
+                                    trailing: const Icon(Icons.chevron_right_rounded),
+                                    onTap: () => _showCustomMaxSpeedDialog(
+                                      context,
+                                      profile,
+                                    ),
+                                  ),
                                   if (profile.hasOverrides) ...[
                                     const Divider(height: 1),
                                     ListTile(
@@ -493,6 +508,72 @@ class SettingsScreen extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+
+  Future<void> _showCustomMaxSpeedDialog(
+    BuildContext context,
+    DeviceProfile profile,
+  ) async {
+    final unit = controller.speedUnit;
+    final initialMaxDisplay = unit.toDisplay(
+      profile.customMaxSpeedKmh ?? controller.speedRange.maxKmh,
+    );
+    final textController = TextEditingController(
+      text: initialMaxDisplay.toStringAsFixed(1),
+    );
+    final action = await showDialog<({bool clear, double? valueDisplay})>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Custom Max Speed'),
+        content: TextField(
+          controller: textController,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          autofocus: true,
+          decoration: InputDecoration(
+            labelText: 'Max speed (${unit.label})',
+            border: const OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          if (profile.customMaxSpeedKmh != null)
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(
+                (clear: true, valueDisplay: null),
+              ),
+              child: const Text('Use Hardware Default'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final parsed = double.tryParse(textController.text.trim());
+              if (parsed != null && parsed > 0) {
+                Navigator.of(dialogContext).pop(
+                  (clear: false, valueDisplay: parsed),
+                );
+              }
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    textController.dispose();
+    if (action == null) return;
+    if (action.clear) {
+      controller.updateActiveDeviceProfile(
+        profile.copyWith(clearCustomMaxSpeed: true),
+      );
+      return;
+    }
+    final displayVal = action.valueDisplay;
+    if (displayVal == null) return;
+    final kmhVal = (unit.toKmh(displayVal) * 10.0).round() / 10.0;
+    controller.updateActiveDeviceProfile(
+      profile.copyWith(customMaxSpeedKmh: kmhVal),
     );
   }
 

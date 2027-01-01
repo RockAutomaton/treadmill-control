@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'screens/home_screen.dart';
 import 'services/treadmill_ble_controller.dart';
+import 'theme/app_theme.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -40,15 +41,16 @@ class _TreadmillControlAppState extends State<TreadmillControlApp>
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: _controller,
-      builder: (context, _) {
+    return ValueListenableBuilder<(ThemeMode, AppThemePreset)>(
+      valueListenable: _controller.themeNotifier,
+      builder: (context, themeState, _) {
+        final (mode, preset) = themeState;
         return MaterialApp(
           title: 'Treadmill Control',
           debugShowCheckedModeBanner: false,
-          theme: _controller.themePreset.buildTheme(Brightness.light),
-          darkTheme: _controller.themePreset.buildTheme(Brightness.dark),
-          themeMode: _controller.themeMode,
+          theme: preset.buildTheme(Brightness.light),
+          darkTheme: preset.buildTheme(Brightness.dark),
+          themeMode: mode,
           home: HomeScreen(controller: _controller),
         );
       },

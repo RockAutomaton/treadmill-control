@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/treadmill_types.dart';
@@ -300,6 +301,9 @@ class _WorkoutEditorDialogState extends State<WorkoutEditorDialog> {
                                 child: TextField(
                                   controller: seg.minutesController,
                                   keyboardType: TextInputType.number,
+                                  inputFormatters: [
+                                    FilteringTextInputFormatter.digitsOnly,
+                                  ],
                                   onChanged: (_) => setState(() {}),
                                   decoration: const InputDecoration(
                                     labelText: 'Min',
@@ -314,6 +318,9 @@ class _WorkoutEditorDialogState extends State<WorkoutEditorDialog> {
                                 child: TextField(
                                   controller: seg.secondsController,
                                   keyboardType: TextInputType.number,
+                                  inputFormatters: [
+                                    FilteringTextInputFormatter.digitsOnly,
+                                  ],
                                   onChanged: (_) => setState(() {}),
                                   decoration: const InputDecoration(
                                     labelText: 'Sec',

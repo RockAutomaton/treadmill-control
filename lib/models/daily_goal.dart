@@ -30,12 +30,12 @@ class DailyGoalProgress {
     DateTime? now,
   }) {
     final ref = now ?? DateTime.now();
-    final today = DateTime(ref.year, ref.month, ref.day);
+    final today = DateTime.utc(ref.year, ref.month, ref.day);
     final goalSeconds = targetMinutes <= 0 ? 1800 : targetMinutes * 60;
 
     final secondsByDay = <DateTime, int>{};
     for (final r in records) {
-      final d = DateTime(r.startedAt.year, r.startedAt.month, r.startedAt.day);
+      final d = DateTime.utc(r.startedAt.year, r.startedAt.month, r.startedAt.day);
       secondsByDay[d] = (secondsByDay[d] ?? 0) + r.durationSeconds;
     }
     if (activeSessionSeconds > 0) {

@@ -160,11 +160,18 @@ class FtmsProtocol {
     if ((flags & 0x0001) == 0) {
       if (offset + 2 > bytes.length) return telemetry;
       final speed = _readUInt16LE(bytes, offset) * 0.01;
+      TreadmillRunState nextState = telemetry.runState;
+      if (speed > 0 &&
+          (telemetry.runState == TreadmillRunState.idle ||
+              telemetry.runState == TreadmillRunState.starting)) {
+        nextState = TreadmillRunState.running;
+      } else if (speed == 0 &&
+          telemetry.runState == TreadmillRunState.stopping) {
+        nextState = TreadmillRunState.idle;
+      }
       telemetry = telemetry.copyWith(
         speedKmh: speed,
-        runState: speed > 0 && telemetry.runState == TreadmillRunState.idle
-            ? TreadmillRunState.running
-            : telemetry.runState,
+        runState: nextState,
       );
       offset += 2;
     }

@@ -35,14 +35,16 @@ class MenuBarBridge {
     required bool connected,
     String? deviceName,
     required String runStateLabel,
+    required bool canStart,
     required bool isRunning,
     required bool isPaused,
     required String speedLabel,
+    required String unitLabel,
     required String elapsed,
   }) {
     if (!_isSupported) return;
     final signature =
-        '$connected|$deviceName|$runStateLabel|$isRunning|$isPaused|$speedLabel|$elapsed';
+        '$connected|$deviceName|$runStateLabel|$canStart|$isRunning|$isPaused|$speedLabel|$unitLabel|$elapsed';
     if (signature == _lastSignature) return;
     _lastSignature = signature;
 
@@ -52,9 +54,11 @@ class MenuBarBridge {
             'connected': connected,
             'deviceName': deviceName ?? '',
             'runStateLabel': runStateLabel,
+            'canStart': canStart,
             'isRunning': isRunning,
             'isPaused': isPaused,
             'speedLabel': speedLabel,
+            'unitLabel': unitLabel,
             'elapsed': elapsed,
           })
           .catchError((_) {}),

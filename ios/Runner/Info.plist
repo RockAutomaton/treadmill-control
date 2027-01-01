@@ -28,6 +28,10 @@
 	<string>Treadmill Control uses Bluetooth Low Energy to connect to and control your treadmill.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>Treadmill Control uses Bluetooth Low Energy to connect to and control your treadmill.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>bluetooth-central</string>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>
