@@ -17,6 +17,8 @@ Supports **Android (phones & tablets)**, **macOS**, and **iOS/iPadOS** with zero
 - **Responsive UI** — single-column layout on phones, two-column dashboard on tablets and macOS desktop
 - **Live telemetry** — animated speed gauge arc, time, distance, pace (`min/km` or `min/mi`), and calories
 - **Timers & interval workouts** — quick countdown timers (`10m`–`60m` or custom minutes) with auto-stop, built-in steady/interval/pyramid plans, and custom multi-interval speed workouts with automatic transitions and upcoming-change indicators
+- **Workout history** — automatically records completed walks locally with 7-day and all-time totals (walks, time, distance, calories, average speed)
+- **Clean mobile & desktop UI** — tabbed **Walk / Timers / History** navigation (`NavigationBar` on phones, `NavigationRail` on tablets & macOS) with extra-large glanceable Time & Distance readouts and dedicated Settings & Diagnostics screen
 - **Quality of life** — `km/h` / `mph` toggle, `0.1` / `0.5` step controls, range-filtered speed presets, haptic feedback, keep-screen-awake while running, dark/light/system theme toggle
 - **Resilient disconnects** — automatic exponential-backoff reconnect preserving live stats, 5s RX heartbeat watchdog, safe disconnect confirmation when the belt is moving, live speed sync when joining an already-running belt, and optional idle/background BLE release for quick Mac ↔ phone switching
 - **Keyboard shortcuts** (desktop / keyboard tablets) — `Space` (Start/Pause), `Esc` (Stop), `↑` / `↓` (Speed)

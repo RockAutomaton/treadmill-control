@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:treadmill_control/models/treadmill_types.dart';
+import 'package:treadmill_control/models/workout_history.dart';
 import 'package:treadmill_control/models/workout_plan.dart';
 import 'package:treadmill_control/models/workout_session_tracker.dart';
 import 'package:treadmill_control/protocols/fitshow_protocol.dart';
@@ -336,6 +337,52 @@ void main() {
       while (runner.skipToNextSegment() != null) {}
       expect(runner.currentSegmentIndex, WorkoutPlan.builtInPlans[1].segments.length - 1);
       expect(runner.skipToNextSegment(), isNull);
+    });
+  });
+
+  group('WorkoutHistory', () {
+    test('round-trips JSON and computes weekly and all-time stats', () {
+      final now = DateTime(2027, 1, 10, 9, 0);
+      final recent = WorkoutSessionRecord(
+        id: '1',
+        startedAt: now.subtract(const Duration(hours: 2)),
+        endedAt: now.subtract(const Duration(hours: 1, minutes: 30)),
+        durationSeconds: 1800,
+        distanceMeters: 2000,
+        calories: 150,
+        avgSpeedKmh: 4.0,
+        maxSpeedKmh: 4.5,
+        workoutName: '30 min Steady Walk',
+        completedPlan: true,
+      );
+      final older = WorkoutSessionRecord(
+        id: '2',
+        startedAt: now.subtract(const Duration(days: 10)),
+        endedAt: now.subtract(const Duration(days: 10)).add(const Duration(minutes: 20)),
+        durationSeconds: 1200,
+        distanceMeters: 1000,
+        calories: 80,
+        avgSpeedKmh: 3.0,
+        maxSpeedKmh: 3.5,
+        workoutName: 'Free Walk',
+      );
+
+      final decoded = WorkoutSessionRecord.decodeList(
+        WorkoutSessionRecord.encodeList([recent, older]),
+      );
+      expect(decoded.length, 2);
+      expect(decoded.first.workoutName, '30 min Steady Walk');
+      expect(decoded.first.completedPlan, isTrue);
+
+      final stats = WorkoutHistoryStats.fromRecords(decoded, now: now);
+      expect(stats.totalWorkouts, 2);
+      expect(stats.totalSeconds, 3000);
+      expect(stats.totalDistanceMeters, closeTo(3000, 0.001));
+      expect(stats.totalCalories, 230);
+      expect(stats.weekWorkouts, 1);
+      expect(stats.weekSeconds, 1800);
+      expect(stats.weekDistanceMeters, closeTo(2000, 0.001));
+      expect(stats.weekCalories, 150);
     });
   });
 }

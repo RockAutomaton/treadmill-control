@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../models/treadmill_types.dart';
+import '../models/workout_history.dart';
 import '../models/workout_plan.dart';
 import '../models/workout_session_tracker.dart';
 import '../protocols/fitshow_protocol.dart';
@@ -48,6 +49,8 @@ class TreadmillBleController extends ChangeNotifier {
   static const String _prefReleaseWhenIdle = 'release_when_idle';
   static const String _prefThemeMode = 'theme_mode';
   static const String _prefCustomWorkouts = 'custom_workouts';
+  static const String _prefWorkoutHistory = 'workout_history';
+  static const int _maxHistoryEntries = 200;
   static const List<int> _reconnectDelaysSec = [1, 2, 4, 8, 12, 15];
   static const Duration _watchdogTimeout = Duration(seconds: 5);
   static const Duration _idleReleaseTimeout = Duration(minutes: 2);
@@ -80,6 +83,9 @@ class TreadmillBleController extends ChangeNotifier {
   final WorkoutRunner workoutRunner = WorkoutRunner();
   List<WorkoutPlan> customWorkouts = [];
   List<WorkoutPlan> get allWorkouts => [...WorkoutPlan.builtInPlans, ...customWorkouts];
+  List<WorkoutSessionRecord> workoutHistory = [];
+  WorkoutHistoryStats get historyStats =>
+      WorkoutHistoryStats.fromRecords(workoutHistory);
   List<BleLogEntry> logs = [];
   String? lastError;
 
@@ -117,6 +123,12 @@ class TreadmillBleController extends ChangeNotifier {
   int _fitShowPauseStage = 0; // 0=none, 1=tried 0x06, 2=tried 0x0A
   double? _pausedResumeSpeedKmh;
   double? _fitShowPendingTargetSpeedKmh;
+  DateTime? _sessionStartedAt;
+  double _sessionMaxSpeedKmh = 0;
+  double _sessionSpeedSum = 0;
+  int _sessionSpeedSamples = 0;
+  String? _sessionWorkoutName;
+  bool _sessionRecorded = false;
   bool _disposed = false;
   int _activationGeneration = 0;
 
@@ -153,6 +165,7 @@ class TreadmillBleController extends ChangeNotifier {
     releaseWhenIdle = _prefs?.getBool(_prefReleaseWhenIdle) ?? false;
     keepScreenAwake = _prefs?.getBool(_prefKeepScreenAwake) ?? true;
     customWorkouts = WorkoutPlan.decodeList(_prefs?.getString(_prefCustomWorkouts));
+    workoutHistory = WorkoutSessionRecord.decodeList(_prefs?.getString(_prefWorkoutHistory));
     final storedTheme = _prefs?.getString(_prefThemeMode);
     themeMode = switch (storedTheme) {
       'dark' => ThemeMode.dark,
@@ -473,18 +486,96 @@ class TreadmillBleController extends ChangeNotifier {
     _notify();
   }
 
-  void cycleThemeMode() {
-    themeMode = switch (themeMode) {
-      ThemeMode.system => ThemeMode.dark,
-      ThemeMode.dark => ThemeMode.light,
-      ThemeMode.light => ThemeMode.system,
-    };
-    final stored = switch (themeMode) {
+  void setThemeMode(ThemeMode mode) {
+    themeMode = mode;
+    final stored = switch (mode) {
       ThemeMode.dark => 'dark',
       ThemeMode.light => 'light',
       ThemeMode.system => 'system',
     };
     unawaited(_prefs?.setString(_prefThemeMode, stored));
+    _notify();
+  }
+
+  void cycleThemeMode() {
+    setThemeMode(switch (themeMode) {
+      ThemeMode.system => ThemeMode.dark,
+      ThemeMode.dark => ThemeMode.light,
+      ThemeMode.light => ThemeMode.system,
+    });
+  }
+
+  void _resetSessionRecordTracking() {
+    _sessionStartedAt = null;
+    _sessionMaxSpeedKmh = 0;
+    _sessionSpeedSum = 0;
+    _sessionSpeedSamples = 0;
+    _sessionWorkoutName = null;
+    _sessionRecorded = false;
+  }
+
+  void _recordCurrentSessionIfEligible({required bool completedPlan}) {
+    final duration = _session.totalElapsedSeconds;
+    if (_sessionRecorded || duration < 10) return;
+
+    final avgSpeed = _sessionSpeedSamples > 0
+        ? _sessionSpeedSum / _sessionSpeedSamples
+        : (_session.totalDistanceMeters > 0
+            ? (_session.totalDistanceMeters / 1000.0) / (duration / 3600.0)
+            : 0.0);
+    final distanceMeters = _session.totalDistanceMeters > 0
+        ? _session.totalDistanceMeters
+        : (avgSpeed > 0 ? (avgSpeed * 1000.0 / 3600.0) * duration : 0.0);
+    final now = DateTime.now();
+    final startedAt =
+        _sessionStartedAt ?? now.subtract(Duration(seconds: duration));
+    final record = WorkoutSessionRecord(
+      id: 'walk_${now.microsecondsSinceEpoch}',
+      startedAt: startedAt,
+      endedAt: now,
+      durationSeconds: duration,
+      distanceMeters: distanceMeters,
+      calories: _session.totalCalories,
+      avgSpeedKmh: avgSpeed,
+      maxSpeedKmh: _sessionMaxSpeedKmh > avgSpeed ? _sessionMaxSpeedKmh : avgSpeed,
+      workoutName: _sessionWorkoutName ??
+          workoutRunner.completedPlanName ??
+          workoutRunner.activePlan?.name ??
+          'Free Walk',
+      completedPlan: completedPlan,
+    );
+    workoutHistory.insert(0, record);
+    if (workoutHistory.length > _maxHistoryEntries) {
+      workoutHistory.removeRange(_maxHistoryEntries, workoutHistory.length);
+    }
+    _sessionRecorded = true;
+    unawaited(
+      _prefs?.setString(
+        _prefWorkoutHistory,
+        WorkoutSessionRecord.encodeList(workoutHistory),
+      ),
+    );
+    _log(
+      'INFO',
+      'Saved workout to history (${WorkoutRunner.formatDuration(duration)})',
+    );
+  }
+
+  void deleteHistoryEntry(String id) {
+    workoutHistory.removeWhere((r) => r.id == id);
+    unawaited(
+      _prefs?.setString(
+        _prefWorkoutHistory,
+        WorkoutSessionRecord.encodeList(workoutHistory),
+      ),
+    );
+    _notify();
+  }
+
+  void clearHistory() {
+    workoutHistory.clear();
+    unawaited(_prefs?.remove(_prefWorkoutHistory));
+    _log('INFO', 'Cleared workout history');
     _notify();
   }
 
@@ -663,6 +754,7 @@ class TreadmillBleController extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
+    _recordCurrentSessionIfEligible(completedPlan: false);
     _userDisconnected = true;
     _cancelTimers();
     await _cancelNotifySubs();
@@ -802,6 +894,7 @@ class TreadmillBleController extends ChangeNotifier {
     _pendingFtmsStart = false;
     _fitShowSupportsPauseV11 = false;
     _session.reset();
+    _resetSessionRecordTracking();
     workoutRunner.clear();
     _fitShowHardwarePauseUnsupported = false;
     _fitShowPauseStage = 0;
@@ -1267,6 +1360,7 @@ class TreadmillBleController extends ChangeNotifier {
 
   Future<void> stop({bool preserveWorkoutCompletion = false}) async {
     if (!isConnected) return;
+    _recordCurrentSessionIfEligible(completedPlan: preserveWorkoutCompletion);
     _pendingFtmsStart = false;
     _ftmsStartFallbackTimer?.cancel();
     _fitShowStartFallbackTimer?.cancel();
@@ -1274,6 +1368,7 @@ class TreadmillBleController extends ChangeNotifier {
     _fitShowPauseFallbackTimer = null;
     _fitShowPauseStage = 0;
     _session.reset();
+    _resetSessionRecordTracking();
     if (!preserveWorkoutCompletion) {
       workoutRunner.clear();
     }
@@ -1562,6 +1657,18 @@ class TreadmillBleController extends ChangeNotifier {
         telemetry = _session.applyTelemetry(decoded);
         _syncTargetSpeedIfJoiningRunningBelt();
       }
+    }
+
+    if (telemetry.runState == TreadmillRunState.running &&
+        telemetry.speedKmh > 0) {
+      _sessionStartedAt ??= DateTime.now();
+      _sessionRecorded = false;
+      _sessionWorkoutName ??= workoutRunner.activePlan?.name ?? 'Free Walk';
+      if (telemetry.speedKmh > _sessionMaxSpeedKmh) {
+        _sessionMaxSpeedKmh = telemetry.speedKmh;
+      }
+      _sessionSpeedSum += telemetry.speedKmh;
+      _sessionSpeedSamples++;
     }
 
     _notify();

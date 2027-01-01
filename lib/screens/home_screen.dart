@@ -7,6 +7,8 @@ import 'package:material_ui/material_ui.dart';
 import '../models/treadmill_types.dart';
 import '../models/workout_plan.dart';
 import '../services/treadmill_ble_controller.dart';
+import 'history_view.dart';
+import 'settings_sheet.dart';
 import 'workout_editor_dialog.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -19,22 +21,10 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  int _selectedTab = 0; // 0=Walk, 1=Timers, 2=History
   bool _fineStep = true;
-  bool _inspectorExpanded = false;
 
   TreadmillBleController get ble => widget.controller;
-
-  IconData get _themeIcon => switch (ble.themeMode) {
-        ThemeMode.system => Icons.brightness_auto_rounded,
-        ThemeMode.dark => Icons.dark_mode_rounded,
-        ThemeMode.light => Icons.light_mode_rounded,
-      };
-
-  String get _themeTooltip => switch (ble.themeMode) {
-        ThemeMode.system => 'Theme: System (tap to switch)',
-        ThemeMode.dark => 'Theme: Dark (tap to switch)',
-        ThemeMode.light => 'Theme: Light (tap to switch)',
-      };
 
   Color _stateColor(BuildContext context, TreadmillRunState state) {
     final cs = Theme.of(context).colorScheme;
@@ -71,6 +61,14 @@ class _HomeScreenState extends State<HomeScreen> {
   void _triggerPreset(double presetDisplay) {
     HapticFeedback.selectionClick();
     ble.setSpeed(ble.speedUnit.toKmh(presetDisplay));
+  }
+
+  void _openSettings() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SettingsScreen(controller: ble),
+      ),
+    );
   }
 
   Future<void> _confirmDisconnect(BuildContext context) async {
@@ -118,6 +116,62 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Future<void> _showCustomTimerDialog(BuildContext context) async {
+    final controller = TextEditingController(text: '25');
+    final minutes = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Custom Timer'),
+        content: TextField(
+          controller: controller,
+          keyboardType: TextInputType.number,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'Duration (minutes)',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final parsed = int.tryParse(controller.text.trim());
+              if (parsed != null && parsed > 0) {
+                Navigator.of(dialogContext).pop(parsed);
+              }
+            },
+            child: const Text('Set Timer'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (minutes != null && minutes > 0) {
+      HapticFeedback.selectionClick();
+      await ble.armOrStartQuickTimer(minutes);
+      if (mounted) {
+        setState(() => _selectedTab = 0);
+      }
+    }
+  }
+
+  Future<void> _openWorkoutEditor({WorkoutPlan? existing}) async {
+    final result = await showDialog<WorkoutPlan>(
+      context: context,
+      builder: (_) => WorkoutEditorDialog(
+        initialPlan: existing,
+        speedUnit: ble.speedUnit,
+        speedRange: ble.speedRange,
+      ),
+    );
+    if (result != null) {
+      ble.saveCustomWorkout(result);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -149,137 +203,197 @@ class _HomeScreenState extends State<HomeScreen> {
           },
           child: Focus(
             autofocus: true,
-            child: Scaffold(
-              appBar: AppBar(
-                title: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: Image.asset(
-                        'assets/icon/app_icon.png',
-                        width: 28,
-                        height: 28,
-                        fit: BoxFit.cover,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    const Text(
-                      'Treadmill Control',
-                      style: TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                  ],
-                ),
-                centerTitle: false,
-                actions: [
-                  if (ble.isConnected)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 4),
-                      child: _stateBadge(context, ble.telemetry.runState),
-                    ),
-                  IconButton(
-                    icon: Icon(_themeIcon),
-                    tooltip: _themeTooltip,
-                    onPressed: ble.cycleThemeMode,
-                  ),
-                  const SizedBox(width: 4),
-                ],
-              ),
-              body: SafeArea(
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final isWide = constraints.maxWidth >= 720;
-                    return SingleChildScrollView(
-                      padding: const EdgeInsets.all(16),
-                      child: Center(
-                        child: ConstrainedBox(
-                          constraints: BoxConstraints(maxWidth: isWide ? 1040 : 540),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              _buildHeaderCard(context),
-                              if (ble.adapterState == BluetoothAdapterState.off ||
-                                  ble.adapterState == BluetoothAdapterState.unauthorized) ...[
-                                const SizedBox(height: 12),
-                                _buildBluetoothWarning(context),
-                              ],
-                              if (ble.isReconnecting) ...[
-                                const SizedBox(height: 12),
-                                _buildReconnectingBanner(context),
-                              ],
-                              if (ble.workoutRunner.hasActivePlan ||
-                                  ble.workoutRunner.hasCompleted) ...[
-                                const SizedBox(height: 12),
-                                _buildActiveWorkoutBanner(context),
-                              ],
-                              if (ble.lastError != null &&
-                                  ble.lastError!.isNotEmpty &&
-                                  !ble.isReconnecting) ...[
-                                const SizedBox(height: 12),
-                                _buildErrorBanner(context, ble.lastError!),
-                              ],
-                              const SizedBox(height: 16),
-                              if (!ble.isConnected && !ble.isReconnecting)
-                                _buildScannerCard(context)
-                              else if (isWide)
-                                Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Expanded(
-                                      child: Column(
-                                        children: [
-                                          _buildSpeedReadoutCard(context),
-                                          const SizedBox(height: 12),
-                                          _buildPrimaryButtons(context),
-                                          const SizedBox(height: 12),
-                                          _buildStatsRow(context),
-                                        ],
-                                      ),
-                                    ),
-                                    const SizedBox(width: 16),
-                                    Expanded(
-                                      child: Column(
-                                        children: [
-                                          _buildSpeedControlsCard(context),
-                                          const SizedBox(height: 12),
-                                          _buildTimersAndWorkoutsCard(context),
-                                          const SizedBox(height: 12),
-                                          _buildSettingsCard(context),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                )
-                              else
-                                Column(
-                                  children: [
-                                    _buildSpeedReadoutCard(context),
-                                    const SizedBox(height: 14),
-                                    _buildPrimaryButtons(context),
-                                    const SizedBox(height: 14),
-                                    _buildSpeedControlsCard(context),
-                                    const SizedBox(height: 14),
-                                    _buildStatsRow(context),
-                                    const SizedBox(height: 12),
-                                    _buildTimersAndWorkoutsCard(context),
-                                    const SizedBox(height: 12),
-                                    _buildSettingsCard(context),
-                                  ],
-                                ),
-                              const SizedBox(height: 16),
-                              _buildInspectorCard(context),
-                            ],
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final isWide = constraints.maxWidth >= 720;
+                return Scaffold(
+                  appBar: AppBar(
+                    title: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.asset(
+                            'assets/icon/app_icon.png',
+                            width: 28,
+                            height: 28,
+                            fit: BoxFit.cover,
                           ),
                         ),
+                        const SizedBox(width: 10),
+                        const Text(
+                          'Treadmill Control',
+                          style: TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    ),
+                    centerTitle: false,
+                    actions: [
+                      if (ble.isConnected)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 4),
+                          child: _stateBadge(context, ble.telemetry.runState),
+                        ),
+                      IconButton(
+                        icon: const Icon(Icons.settings_outlined),
+                        tooltip: 'Settings & Diagnostics',
+                        onPressed: _openSettings,
                       ),
-                    );
-                  },
-                ),
-              ),
+                      const SizedBox(width: 4),
+                    ],
+                  ),
+                  bottomNavigationBar: isWide
+                      ? null
+                      : NavigationBar(
+                          selectedIndex: _selectedTab,
+                          onDestinationSelected: (i) =>
+                              setState(() => _selectedTab = i),
+                          destinations: const [
+                            NavigationDestination(
+                              icon: Icon(Icons.directions_walk_outlined),
+                              selectedIcon: Icon(Icons.directions_walk_rounded),
+                              label: 'Walk',
+                            ),
+                            NavigationDestination(
+                              icon: Icon(Icons.timer_outlined),
+                              selectedIcon: Icon(Icons.timer_rounded),
+                              label: 'Timers',
+                            ),
+                            NavigationDestination(
+                              icon: Icon(Icons.history_outlined),
+                              selectedIcon: Icon(Icons.history_rounded),
+                              label: 'History',
+                            ),
+                          ],
+                        ),
+                  body: SafeArea(
+                    child: Row(
+                      children: [
+                        if (isWide)
+                          NavigationRail(
+                            selectedIndex: _selectedTab,
+                            onDestinationSelected: (i) =>
+                                setState(() => _selectedTab = i),
+                            labelType: NavigationRailLabelType.all,
+                            destinations: const [
+                              NavigationRailDestination(
+                                icon: Icon(Icons.directions_walk_outlined),
+                                selectedIcon:
+                                    Icon(Icons.directions_walk_rounded),
+                                label: Text('Walk'),
+                              ),
+                              NavigationRailDestination(
+                                icon: Icon(Icons.timer_outlined),
+                                selectedIcon: Icon(Icons.timer_rounded),
+                                label: Text('Timers'),
+                              ),
+                              NavigationRailDestination(
+                                icon: Icon(Icons.history_outlined),
+                                selectedIcon: Icon(Icons.history_rounded),
+                                label: Text('History'),
+                              ),
+                            ],
+                          ),
+                        if (isWide) const VerticalDivider(width: 1),
+                        Expanded(
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.all(16),
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: isWide ? 980 : 540,
+                                ),
+                                child: switch (_selectedTab) {
+                                  0 => _buildWalkTab(context, isWide: isWide),
+                                  1 => _buildTimersTab(context),
+                                  _ => HistoryView(controller: ble),
+                                },
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
             ),
           ),
         );
       },
+    );
+  }
+
+  // MARK: - Tab 0: Walk
+
+  Widget _buildWalkTab(BuildContext context, {required bool isWide}) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildConnectionBar(context),
+        if (ble.adapterState == BluetoothAdapterState.off ||
+            ble.adapterState == BluetoothAdapterState.unauthorized) ...[
+          const SizedBox(height: 12),
+          _buildBluetoothWarning(context),
+        ],
+        if (ble.isReconnecting) ...[
+          const SizedBox(height: 12),
+          _buildReconnectingBanner(context),
+        ],
+        if (ble.workoutRunner.hasActivePlan ||
+            ble.workoutRunner.hasCompleted) ...[
+          const SizedBox(height: 12),
+          _buildActiveWorkoutBanner(context),
+        ],
+        if (ble.lastError != null &&
+            ble.lastError!.isNotEmpty &&
+            !ble.isReconnecting) ...[
+          const SizedBox(height: 12),
+          _buildErrorBanner(context, ble.lastError!),
+        ],
+        const SizedBox(height: 14),
+        if (!ble.isConnected && !ble.isReconnecting)
+          _buildScannerCard(context)
+        else if (isWide)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 6,
+                child: Column(
+                  children: [
+                    _buildSpeedReadoutCard(context, compact: false),
+                    const SizedBox(height: 12),
+                    _buildPrimaryButtons(context),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                flex: 5,
+                child: Column(
+                  children: [
+                    _buildGlanceableStatsGrid(context),
+                    const SizedBox(height: 12),
+                    _buildSpeedControlsCard(context),
+                  ],
+                ),
+              ),
+            ],
+          )
+        else
+          Column(
+            children: [
+              _buildSpeedReadoutCard(context, compact: true),
+              const SizedBox(height: 12),
+              _buildPrimaryButtons(context),
+              const SizedBox(height: 12),
+              _buildGlanceableStatsGrid(context),
+              const SizedBox(height: 12),
+              _buildSpeedControlsCard(context),
+            ],
+          ),
+      ],
     );
   }
 
@@ -314,22 +428,24 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildHeaderCard(BuildContext context) {
+  Widget _buildConnectionBar(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final statusColor = ble.isConnected
         ? const Color(0xFF2CC58B)
-        : (ble.isConnecting ? Colors.orangeAccent : cs.outline);
+        : (ble.isConnecting || ble.isReconnecting
+            ? Colors.orangeAccent
+            : cs.outline);
 
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         child: Column(
           children: [
             Row(
               children: [
                 Container(
-                  width: 11,
-                  height: 11,
+                  width: 10,
+                  height: 10,
                   decoration: BoxDecoration(
                     color: statusColor,
                     shape: BoxShape.circle,
@@ -343,81 +459,68 @@ class _HomeScreenState extends State<HomeScreen> {
                         : null,
                   ),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        ble.connectedDeviceName ?? 'No Treadmill Connected',
-                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        ble.isConnected
-                            ? 'Connected • ${ble.activeProtocol.shortName}'
-                            : (ble.isConnecting
-                                ? 'Connecting...'
-                                : 'Bluetooth: ${ble.adapterStateLabel}'),
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: cs.onSurfaceVariant,
-                            ),
-                      ),
-                    ],
+                  child: Text(
+                    ble.isConnected
+                        ? '${ble.connectedDeviceName ?? 'Treadmill'} • ${ble.activeProtocol.shortName}'
+                        : (ble.isConnecting
+                            ? 'Connecting to ${ble.connectedDeviceName ?? '...'}'
+                            : (ble.isReconnecting
+                                ? 'Reconnecting...'
+                                : 'Bluetooth: ${ble.adapterStateLabel}')),
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 if (ble.isConnecting) ...[
                   const SizedBox(
-                    width: 18,
-                    height: 18,
+                    width: 16,
+                    height: 16,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   ),
-                  const SizedBox(width: 10),
-                  OutlinedButton(
+                  const SizedBox(width: 8),
+                  TextButton(
                     onPressed: ble.disconnect,
                     child: const Text('Cancel'),
                   ),
                 ] else if (ble.isConnected)
                   OutlinedButton(
                     onPressed: () => _confirmDisconnect(context),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
                     child: const Text('Disconnect'),
                   )
                 else if (ble.isReconnecting)
                   OutlinedButton(
                     onPressed: ble.cancelReconnect,
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
                     child: const Text('Cancel'),
                   ),
               ],
             ),
             if (ble.isConnected && ble.availableProtocols.length > 1) ...[
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Text(
-                    'Protocol',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: cs.onSurfaceVariant,
-                        ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: SegmentedButton<TreadmillProtocol>(
-                      segments: ble.availableProtocols
-                          .map(
-                            (p) => ButtonSegment(
-                              value: p,
-                              label: Text(p.shortName),
-                            ),
-                          )
-                          .toList(),
-                      selected: {ble.activeProtocol},
-                      onSelectionChanged: (s) => ble.selectProtocol(s.first),
-                    ),
-                  ),
-                ],
+              const SizedBox(height: 8),
+              SegmentedButton<TreadmillProtocol>(
+                segments: ble.availableProtocols
+                    .map(
+                      (p) => ButtonSegment(
+                        value: p,
+                        label: Text(p.shortName),
+                      ),
+                    )
+                    .toList(),
+                selected: {ble.activeProtocol},
+                onSelectionChanged: (s) => ble.selectProtocol(s.first),
+                style: const ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
               ),
             ],
           ],
@@ -499,6 +602,158 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _buildActiveWorkoutBanner(BuildContext context) {
+    final runner = ble.workoutRunner;
+    final cs = Theme.of(context).colorScheme;
+
+    if (runner.hasCompleted) {
+      return Card(
+        color: const Color(0xFF1E9E68).withValues(alpha: 0.18),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: [
+              const Icon(Icons.check_circle_rounded, color: Color(0xFF2CC58B)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'Workout Complete — ${runner.completedPlanName ?? 'Timer'}',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: ble.dismissWorkoutCompleted,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final plan = runner.activePlan;
+    if (plan == null) return const SizedBox.shrink();
+    final currentSeg = runner.currentSegment;
+    final nextSeg = runner.nextSegment;
+    final isUpcomingSoon =
+        nextSeg != null && runner.segmentRemainingSeconds <= 5;
+    final isBeltRunning = ble.telemetry.runState == TreadmillRunState.running;
+
+    return Card(
+      color: isUpcomingSoon
+          ? Colors.amber.withValues(alpha: 0.16)
+          : cs.primaryContainer.withValues(alpha: 0.35),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.timer_rounded,
+                  size: 18,
+                  color: isUpcomingSoon ? Colors.amber.shade400 : cs.primary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    plan.name,
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                Text(
+                  '${WorkoutRunner.formatDuration(runner.totalRemainingSeconds)} left',
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        color: cs.primary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: LinearProgressIndicator(
+                value: runner.progress,
+                minHeight: 7,
+                backgroundColor: cs.onSurface.withValues(alpha: 0.1),
+              ),
+            ),
+            if (!plan.isSingleTimer && currentSeg != null) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${runner.currentSegmentIndex + 1}/${plan.segments.length} • ${currentSeg.label} • ${ble.speedUnit.toDisplay(currentSeg.speedKmh).toStringAsFixed(1)} ${ble.speedUnit.label}',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  Text(
+                    WorkoutRunner.formatDuration(runner.segmentRemainingSeconds),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                  ),
+                ],
+              ),
+            ],
+            if (nextSeg != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                isUpcomingSoon
+                    ? 'Switching in ${runner.segmentRemainingSeconds}s → ${nextSeg.label} (${ble.speedUnit.toDisplay(nextSeg.speedKmh).toStringAsFixed(1)} ${ble.speedUnit.label})'
+                    : 'Up next: ${nextSeg.label} (${ble.speedUnit.toDisplay(nextSeg.speedKmh).toStringAsFixed(1)} ${ble.speedUnit.label})',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: isUpcomingSoon
+                          ? Colors.amber.shade300
+                          : cs.onSurfaceVariant,
+                      fontWeight:
+                          isUpcomingSoon ? FontWeight.w700 : FontWeight.w500,
+                    ),
+              ),
+            ],
+            if (!isBeltRunning) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Press Start to begin countdown',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: cs.onSurfaceVariant,
+                    ),
+              ),
+            ],
+            const SizedBox(height: 4),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (nextSeg != null)
+                  TextButton.icon(
+                    onPressed: ble.skipWorkoutSegment,
+                    icon: const Icon(Icons.skip_next_rounded, size: 16),
+                    label: const Text('Skip'),
+                  ),
+                TextButton.icon(
+                  onPressed: ble.cancelWorkout,
+                  icon: const Icon(Icons.close_rounded, size: 16),
+                  label: const Text('Cancel'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _signalBars(int rssi, Color activeColor, Color inactiveColor) {
     final strength = rssi >= -60
         ? 4
@@ -540,7 +795,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 Text(
                   'Nearby Treadmills',
                   style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w700,
                       ),
                 ),
                 const Spacer(),
@@ -694,41 +949,18 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             const SizedBox(height: 8),
             Text(
-              'Tip: Turn the treadmill on and connect here—don\'t pair the treadmill\'s Bluetooth speaker in system Bluetooth settings. If the belt ever ignores commands, power-cycle the treadmill.',
+              'Tip: Connect here—don\'t pair the treadmill\'s Bluetooth speaker in system Bluetooth settings. If the belt ever ignores commands, power-cycle the treadmill.',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: cs.onSurfaceVariant,
                   ),
             ),
-            if (ble.savedDeviceName != null) ...[
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      title: Text(
-                        'Auto-reconnect to ${ble.savedDeviceName}',
-                        style: const TextStyle(fontSize: 13),
-                      ),
-                      value: ble.autoReconnect,
-                      onChanged: ble.setAutoReconnect,
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: ble.forgetSavedDevice,
-                    child: const Text('Forget'),
-                  ),
-                ],
-              ),
-            ],
           ],
         ),
       ),
     );
   }
 
-  Widget _buildSpeedReadoutCard(BuildContext context) {
+  Widget _buildSpeedReadoutCard(BuildContext context, {required bool compact}) {
     final cs = Theme.of(context).colorScheme;
     final displaySpeed = ble.speedUnit.toDisplay(ble.telemetry.speedKmh);
     final displayTarget = ble.speedUnit.toDisplay(ble.targetSpeedKmh);
@@ -738,7 +970,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Card(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+        padding: EdgeInsets.fromLTRB(20, compact ? 12 : 18, 20, compact ? 14 : 20),
         child: Column(
           children: [
             Row(
@@ -748,7 +980,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         letterSpacing: 1.2,
                         color: cs.onSurfaceVariant,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w700,
                       ),
                 ),
                 const Spacer(),
@@ -765,10 +997,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ],
             ),
-            const SizedBox(height: 10),
+            SizedBox(height: compact ? 4 : 12),
             SizedBox(
-              width: 230,
-              height: 196,
+              width: compact ? 210 : 240,
+              height: compact ? 172 : 206,
               child: TweenAnimationBuilder<double>(
                 tween: Tween<double>(end: progress),
                 duration: const Duration(milliseconds: 300),
@@ -784,25 +1016,25 @@ class _HomeScreenState extends State<HomeScreen> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const SizedBox(height: 12),
+                          const SizedBox(height: 10),
                           Text(
                             displaySpeed.toStringAsFixed(1),
-                            style: const TextStyle(
-                              fontSize: 66,
-                              fontWeight: FontWeight.w700,
+                            style: TextStyle(
+                              fontSize: compact ? 58 : 68,
+                              fontWeight: FontWeight.w800,
                               height: 1.0,
-                              fontFeatures: [FontFeature.tabularFigures()],
+                              fontFeatures: const [FontFeature.tabularFigures()],
                             ),
                           ),
-                          const SizedBox(height: 4),
+                          const SizedBox(height: 2),
                           Text(
                             ble.speedUnit.label,
                             style: Theme.of(context).textTheme.titleMedium?.copyWith(
                                   color: cs.onSurfaceVariant,
-                                  fontWeight: FontWeight.w500,
+                                  fontWeight: FontWeight.w600,
                                 ),
                           ),
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 6),
                           _stateBadge(context, ble.telemetry.runState),
                         ],
                       ),
@@ -815,11 +1047,12 @@ class _HomeScreenState extends State<HomeScreen> {
               '${ble.telemetry.runState == TreadmillRunState.running ? 'Target' : 'Start speed'}: ${displayTarget.toStringAsFixed(1)} ${ble.speedUnit.label}',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: cs.onSurfaceVariant,
+                    fontWeight: FontWeight.w500,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
             ),
             if (ble.isSoftPaused) ...[
-              const SizedBox(height: 6),
+              const SizedBox(height: 4),
               Text(
                 'Session paused — Resume continues time & restores speed',
                 textAlign: TextAlign.center,
@@ -904,6 +1137,119 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _buildGlanceableStatsGrid(BuildContext context) {
+    final unit = ble.speedUnit;
+    return Column(
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: _bigStatTile(
+                context,
+                icon: Icons.schedule_rounded,
+                label: 'TIME',
+                value: ble.telemetry.formattedElapsedTime,
+                fontSize: 30,
+                highlight: true,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _bigStatTile(
+                context,
+                icon: Icons.straighten_rounded,
+                label: 'DISTANCE (${unit.distanceLabel})',
+                value: unit.formatDistance(ble.telemetry.distanceMeters),
+                fontSize: 30,
+                highlight: true,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: _bigStatTile(
+                context,
+                icon: Icons.speed_rounded,
+                label: 'PACE (${unit.paceUnitLabel})',
+                value: unit.formatPace(ble.telemetry.speedKmh),
+                fontSize: 22,
+                highlight: false,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _bigStatTile(
+                context,
+                icon: Icons.local_fire_department_outlined,
+                label: 'CALORIES (kcal)',
+                value: '${ble.telemetry.calories}',
+                fontSize: 22,
+                highlight: false,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _bigStatTile(
+    BuildContext context, {
+    required IconData icon,
+    required String label,
+    required String value,
+    required double fontSize,
+    required bool highlight,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    return Card(
+      color: highlight ? cs.primaryContainer.withValues(alpha: 0.22) : null,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  icon,
+                  size: 14,
+                  color: highlight ? cs.primary : cs.onSurfaceVariant,
+                ),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    label,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: highlight ? cs.primary : cs.onSurfaceVariant,
+                          fontSize: 10.5,
+                          letterSpacing: 0.6,
+                          fontWeight: FontWeight.w700,
+                        ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              value,
+              style: TextStyle(
+                fontSize: fontSize,
+                fontWeight: FontWeight.w800,
+                height: 1.05,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildSpeedControlsCard(BuildContext context) {
     final step = _fineStep ? 0.1 : 0.5;
     final minDisplay = ble.speedUnit.toDisplay(ble.speedRange.minKmh);
@@ -932,7 +1278,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 Text(
                   'Speed Control',
                   style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w700,
                       ),
                 ),
                 const Spacer(),
@@ -996,7 +1342,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -1017,566 +1363,221 @@ class _HomeScreenState extends State<HomeScreen> {
                 );
               }).toList(),
             ),
-            const SizedBox(height: 10),
-            Text(
-              'Shortcuts: Space (Start/Pause) • Esc (Stop) • ↑/↓ (Speed)',
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    fontSize: 10.5,
-                  ),
-            ),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildActiveWorkoutBanner(BuildContext context) {
-    final runner = ble.workoutRunner;
-    final cs = Theme.of(context).colorScheme;
+  // MARK: - Tab 1: Timers & Interval Workouts
 
-    if (runner.hasCompleted) {
-      return Card(
-        color: const Color(0xFF1E9E68).withValues(alpha: 0.18),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Row(
-            children: [
-              const Icon(Icons.check_circle_rounded, color: Color(0xFF2CC58B)),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  'Workout Complete — ${runner.completedPlanName ?? 'Timer'}',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-              ),
-              IconButton(
-                icon: const Icon(Icons.close, size: 18),
-                onPressed: ble.dismissWorkoutCompleted,
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    final plan = runner.activePlan;
-    if (plan == null) return const SizedBox.shrink();
-    final currentSeg = runner.currentSegment;
-    final nextSeg = runner.nextSegment;
-    final isUpcomingSoon =
-        nextSeg != null && runner.segmentRemainingSeconds <= 5;
-    final isBeltRunning = ble.telemetry.runState == TreadmillRunState.running;
-
-    return Card(
-      color: isUpcomingSoon
-          ? Colors.amber.withValues(alpha: 0.16)
-          : cs.primaryContainer.withValues(alpha: 0.35),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  Icons.timer_rounded,
-                  size: 18,
-                  color: isUpcomingSoon ? Colors.amber.shade400 : cs.primary,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    plan.name,
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                Text(
-                  '${WorkoutRunner.formatDuration(runner.totalRemainingSeconds)} left',
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                        color: cs.primary,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(999),
-              child: LinearProgressIndicator(
-                value: runner.progress,
-                minHeight: 6,
-                backgroundColor: cs.onSurface.withValues(alpha: 0.1),
-              ),
-            ),
-            if (!plan.isSingleTimer && currentSeg != null) ...[
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '${runner.currentSegmentIndex + 1}/${plan.segments.length} • ${currentSeg.label} • ${ble.speedUnit.toDisplay(currentSeg.speedKmh).toStringAsFixed(1)} ${ble.speedUnit.label}',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  Text(
-                    WorkoutRunner.formatDuration(runner.segmentRemainingSeconds),
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                  ),
-                ],
-              ),
-            ],
-            if (nextSeg != null) ...[
-              const SizedBox(height: 4),
-              Text(
-                isUpcomingSoon
-                    ? 'Switching in ${runner.segmentRemainingSeconds}s → ${nextSeg.label} (${ble.speedUnit.toDisplay(nextSeg.speedKmh).toStringAsFixed(1)} ${ble.speedUnit.label})'
-                    : 'Up next: ${nextSeg.label} (${ble.speedUnit.toDisplay(nextSeg.speedKmh).toStringAsFixed(1)} ${ble.speedUnit.label})',
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: isUpcomingSoon
-                          ? Colors.amber.shade300
-                          : cs.onSurfaceVariant,
-                      fontWeight:
-                          isUpcomingSoon ? FontWeight.w700 : FontWeight.w500,
-                    ),
-              ),
-            ],
-            if (!isBeltRunning) ...[
-              const SizedBox(height: 4),
-              Text(
-                'Press Start to begin countdown',
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: cs.onSurfaceVariant,
-                    ),
-              ),
-            ],
-            const SizedBox(height: 8),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                if (nextSeg != null)
-                  TextButton.icon(
-                    onPressed: ble.skipWorkoutSegment,
-                    icon: const Icon(Icons.skip_next_rounded, size: 16),
-                    label: const Text('Skip'),
-                  ),
-                TextButton.icon(
-                  onPressed: ble.cancelWorkout,
-                  icon: const Icon(Icons.close_rounded, size: 16),
-                  label: const Text('Cancel'),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _showCustomTimerDialog(BuildContext context) async {
-    final controller = TextEditingController(text: '25');
-    final minutes = await showDialog<int>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Custom Timer'),
-        content: TextField(
-          controller: controller,
-          keyboardType: TextInputType.number,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: 'Duration (minutes)',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final parsed = int.tryParse(controller.text.trim());
-              if (parsed != null && parsed > 0) {
-                Navigator.of(dialogContext).pop(parsed);
-              }
-            },
-            child: const Text('Set Timer'),
-          ),
-        ],
-      ),
-    );
-    controller.dispose();
-    if (minutes != null && minutes > 0) {
-      HapticFeedback.selectionClick();
-      await ble.armOrStartQuickTimer(minutes);
-    }
-  }
-
-  Future<void> _openWorkoutEditor({WorkoutPlan? existing}) async {
-    final result = await showDialog<WorkoutPlan>(
-      context: context,
-      builder: (_) => WorkoutEditorDialog(
-        initialPlan: existing,
-        speedUnit: ble.speedUnit,
-        speedRange: ble.speedRange,
-      ),
-    );
-    if (result != null) {
-      ble.saveCustomWorkout(result);
-    }
-  }
-
-  Widget _buildTimersAndWorkoutsCard(BuildContext context) {
+  Widget _buildTimersTab(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final activeId = ble.workoutRunner.activePlan?.id;
     const quickMinutes = [10, 15, 20, 30, 45, 60];
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (ble.workoutRunner.hasActivePlan ||
+            ble.workoutRunner.hasCompleted) ...[
+          _buildActiveWorkoutBanner(context),
+          const SizedBox(height: 14),
+        ],
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Icon(Icons.timer_outlined, size: 18),
-                const SizedBox(width: 8),
+                Row(
+                  children: [
+                    Icon(Icons.hourglass_bottom_rounded,
+                        size: 18, color: cs.primary),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Quick Countdown Timer',
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
                 Text(
-                  'Timers & Interval Workouts',
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w600,
+                  'Counts down while running and stops the belt automatically when time is up.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: cs.onSurfaceVariant,
                       ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                ...quickMinutes.map((m) {
-                  final selected = activeId == 'quick_${m}m';
-                  return ChoiceChip(
-                    label: Text('${m}m'),
-                    selected: selected,
-                    onSelected: (_) {
-                      HapticFeedback.selectionClick();
-                      ble.armOrStartQuickTimer(m);
-                    },
-                  );
-                }),
-                ActionChip(
-                  avatar: const Icon(Icons.edit_outlined, size: 15),
-                  label: const Text('Custom…'),
-                  onPressed: () => _showCustomTimerDialog(context),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            ...ble.allWorkouts.map((plan) {
-              final isActive = activeId == plan.id;
-              final speeds = plan.segments.map((s) => ble.speedUnit.toDisplay(s.speedKmh));
-              final minS = speeds.reduce(math.min).toStringAsFixed(1);
-              final maxS = speeds.reduce(math.max).toStringAsFixed(1);
-              final subtitle = plan.isSingleTimer
-                  ? '${plan.formattedTotalDuration} • $minS ${ble.speedUnit.label}'
-                  : '${plan.formattedTotalDuration} • ${plan.segments.length} intervals • $minS–$maxS ${ble.speedUnit.label}';
-
-              return Container(
-                margin: const EdgeInsets.only(bottom: 8),
-                decoration: BoxDecoration(
-                  color: isActive
-                      ? cs.primaryContainer.withValues(alpha: 0.45)
-                      : cs.surfaceContainerHighest.withValues(alpha: 0.35),
-                  borderRadius: BorderRadius.circular(12),
-                  border: isActive
-                      ? Border.all(color: cs.primary.withValues(alpha: 0.5))
-                      : null,
-                ),
-                child: ListTile(
-                  dense: true,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-                  title: Text(
-                    plan.name,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  subtitle: Text(
-                    subtitle,
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      fontFeatures: [FontFeature.tabularFigures()],
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    ...quickMinutes.map((m) {
+                      final selected = activeId == 'quick_${m}m';
+                      return ChoiceChip(
+                        label: Text(
+                          '${m}m',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        selected: selected,
+                        onSelected: (_) async {
+                          HapticFeedback.selectionClick();
+                          await ble.armOrStartQuickTimer(m);
+                          if (mounted) {
+                            setState(() => _selectedTab = 0);
+                          }
+                        },
+                      );
+                    }),
+                    ActionChip(
+                      avatar: const Icon(Icons.edit_outlined, size: 15),
+                      label: const Text('Custom…'),
+                      onPressed: () => _showCustomTimerDialog(context),
                     ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Row(
+          children: [
+            Text(
+              'Interval Workouts',
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
                   ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
+            ),
+            const Spacer(),
+            FilledButton.tonalIcon(
+              onPressed: () => _openWorkoutEditor(),
+              icon: const Icon(Icons.add_rounded, size: 18),
+              label: const Text('New Plan'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        ...ble.allWorkouts.map((plan) {
+          final isActive = activeId == plan.id;
+          final speeds =
+              plan.segments.map((s) => ble.speedUnit.toDisplay(s.speedKmh));
+          final minS = speeds.reduce(math.min).toStringAsFixed(1);
+          final maxS = speeds.reduce(math.max).toStringAsFixed(1);
+          final meta = plan.isSingleTimer
+              ? '${plan.formattedTotalDuration} • $minS ${ble.speedUnit.label}'
+              : '${plan.formattedTotalDuration} • ${plan.segments.length} intervals • $minS–$maxS ${ble.speedUnit.label}';
+
+          return Card(
+            margin: const EdgeInsets.only(bottom: 10),
+            color: isActive ? cs.primaryContainer.withValues(alpha: 0.35) : null,
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
                     children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              plan.name,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              meta,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(
+                                    color: cs.onSurfaceVariant,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures()
+                                    ],
+                                  ),
+                            ),
+                          ],
+                        ),
+                      ),
                       if (!plan.isBuiltIn) ...[
                         IconButton(
-                          icon: const Icon(Icons.edit_outlined, size: 17),
+                          icon: const Icon(Icons.edit_outlined, size: 18),
                           tooltip: 'Edit',
                           visualDensity: VisualDensity.compact,
                           onPressed: () => _openWorkoutEditor(existing: plan),
                         ),
                         IconButton(
-                          icon: const Icon(Icons.delete_outline_rounded, size: 17),
+                          icon: const Icon(Icons.delete_outline_rounded, size: 18),
                           tooltip: 'Delete',
                           visualDensity: VisualDensity.compact,
                           onPressed: () => ble.deleteCustomWorkout(plan.id),
                         ),
                       ],
-                      FilledButton.tonal(
-                        onPressed: () {
+                      FilledButton(
+                        onPressed: () async {
                           HapticFeedback.selectionClick();
-                          ble.armOrStartWorkout(plan);
+                          await ble.armOrStartWorkout(plan);
+                          if (mounted) {
+                            setState(() => _selectedTab = 0);
+                          }
                         },
                         style: FilledButton.styleFrom(
                           visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
                         ),
                         child: Text(isActive ? 'Active' : 'Use'),
                       ),
                     ],
                   ),
-                ),
-              );
-            }),
-            const SizedBox(height: 4),
-            OutlinedButton.icon(
-              onPressed: () => _openWorkoutEditor(),
-              icon: const Icon(Icons.add_rounded, size: 18),
-              label: const Text('New Interval Workout'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildStatsRow(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-          child: _statTile(context, 'TIME', ble.telemetry.formattedElapsedTime),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: _statTile(
-            context,
-            'DIST (${ble.speedUnit.distanceLabel})',
-            ble.speedUnit.formatDistance(ble.telemetry.distanceMeters),
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: _statTile(
-            context,
-            'PACE (${ble.speedUnit.paceUnitLabel})',
-            ble.speedUnit.formatPace(ble.telemetry.speedKmh),
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: _statTile(context, 'KCAL', '${ble.telemetry.calories}'),
-        ),
-      ],
-    );
-  }
-
-  Widget _statTile(BuildContext context, String label, String value) {
-    final cs = Theme.of(context).colorScheme;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
-        child: Column(
-          children: [
-            Text(
-              label,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: cs.onSurfaceVariant,
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-              overflow: TextOverflow.ellipsis,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              value,
-              style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSettingsCard(BuildContext context) {
-    return Card(
-      child: Column(
-        children: [
-          SwitchListTile(
-            dense: true,
-            title: const Text('Keep screen awake while running'),
-            value: ble.keepScreenAwake,
-            onChanged: ble.setKeepScreenAwake,
-          ),
-          const Divider(height: 1),
-          SwitchListTile(
-            dense: true,
-            title: const Text('Auto-reconnect'),
-            value: ble.autoReconnect,
-            onChanged: ble.setAutoReconnect,
-          ),
-          const Divider(height: 1),
-          SwitchListTile(
-            dense: true,
-            title: const Text('Release Bluetooth when idle'),
-            subtitle: const Text(
-              'Frees BLE when idle or backgrounded for easy Mac/phone switching',
-              style: TextStyle(fontSize: 11.5),
-            ),
-            value: ble.releaseWhenIdle,
-            onChanged: ble.setReleaseWhenIdle,
-          ),
-          if (ble.savedDeviceId != null) ...[
-            const Divider(height: 1),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                onPressed: ble.forgetSavedDevice,
-                icon: const Icon(Icons.link_off_rounded, size: 16),
-                label: const Text('Forget Device'),
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildInspectorCard(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return Card(
-      child: ExpansionTile(
-        initiallyExpanded: _inspectorExpanded,
-        onExpansionChanged: (v) => setState(() => _inspectorExpanded = v),
-        leading: const Icon(Icons.bug_report_outlined, size: 20),
-        title: const Text('BLE Inspector & Log'),
-        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-        children: [
-          Row(
-            children: [
-              OutlinedButton.icon(
-                onPressed: () async {
-                  await ble.copyDiagnosticsToClipboard();
-                  if (!context.mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Diagnostics copied to clipboard'),
-                      duration: Duration(seconds: 2),
+                  if (!plan.isSingleTimer) ...[
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: plan.segments.map((seg) {
+                        final mins = seg.durationSeconds ~/ 60;
+                        final secs = seg.durationSeconds % 60;
+                        final dur = secs == 0 ? '${mins}m' : '${mins}m${secs}s';
+                        final spd = ble.speedUnit
+                            .toDisplay(seg.speedKmh)
+                            .toStringAsFixed(1);
+                        return Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: cs.surfaceContainerHighest
+                                .withValues(alpha: 0.55),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '${seg.label} $dur @ $spd',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        );
+                      }).toList(),
                     ),
-                  );
-                },
-                icon: const Icon(Icons.copy_rounded, size: 16),
-                label: const Text('Copy Diagnostics'),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton(
-                onPressed: ble.clearLogs,
-                child: const Text('Clear Log'),
-              ),
-            ],
-          ),
-          if (ble.readableCharacteristics.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: cs.surfaceContainerLowest,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: SelectableText(
-                (ble.readableCharacteristics.keys.toList()..sort())
-                    .map((k) => '$k: ${ble.readableCharacteristics[k]}')
-                    .join('\n'),
-                style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                  ],
+                ],
               ),
             ),
-          ],
-          if (ble.discoveredGatt.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: cs.surfaceContainerLowest,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: SelectableText(
-                ble.discoveredGatt
-                    .map(
-                      (s) => [
-                        'Service ${s.uuid}',
-                        ...s.characteristics.map(
-                          (c) => '  • ${c.uuid} [${c.properties.join(', ')}]',
-                        ),
-                      ].join('\n'),
-                    )
-                    .join('\n'),
-                style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
-              ),
-            ),
-          ],
-          const SizedBox(height: 10),
-          Container(
-            width: double.infinity,
-            height: 160,
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: cs.surfaceContainerLowest,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: ListView.builder(
-              itemCount: ble.logs.length,
-              itemBuilder: (context, index) {
-                final entry = ble.logs[ble.logs.length - 1 - index];
-                final t = entry.timestamp;
-                final ts =
-                    '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:${t.second.toString().padLeft(2, '0')}.${t.millisecond.toString().padLeft(3, '0')}';
-                final color = switch (entry.direction) {
-                  'TX' => Colors.lightBlueAccent,
-                  'RX' => Colors.greenAccent,
-                  'ERR' => Colors.redAccent,
-                  _ => cs.onSurfaceVariant,
-                };
-                return Text(
-                  '[$ts] ${entry.direction}: ${entry.message}',
-                  style: TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 10.5,
-                    color: color,
-                  ),
-                );
-              },
-            ),
-          ),
-        ],
-      ),
+          );
+        }),
+      ],
     );
   }
 }
