@@ -105,6 +105,16 @@ class WorkoutExport {
       );
       buf.writeln('        <MaximumSpeed>$maxSpeedMs</MaximumSpeed>');
       buf.writeln('        <Calories>${r.calories}</Calories>');
+      if (r.avgHeartRateBpm != null) {
+        buf.writeln(
+          '        <AverageHeartRateBpm><Value>${r.avgHeartRateBpm}</Value></AverageHeartRateBpm>',
+        );
+      }
+      if (r.maxHeartRateBpm != null) {
+        buf.writeln(
+          '        <MaximumHeartRateBpm><Value>${r.maxHeartRateBpm}</Value></MaximumHeartRateBpm>',
+        );
+      }
       buf.writeln('        <Intensity>Active</Intensity>');
       buf.writeln('        <TriggerMethod>Manual</TriggerMethod>');
       buf.writeln('        <Track>');

@@ -10,15 +10,23 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../models/daily_goal.dart';
+import '../models/device_profile.dart';
 import '../models/treadmill_types.dart';
 import '../models/workout_export.dart';
 import '../models/workout_history.dart';
 import '../models/workout_plan.dart';
 import '../models/workout_session_tracker.dart';
+import '../protocols/domyos_protocol.dart';
 import '../protocols/fitshow_protocol.dart';
 import '../protocols/ftms_protocol.dart';
+import '../protocols/heart_rate_protocol.dart';
 import '../protocols/kingsmith_protocol.dart';
+import '../protocols/protocol_registry.dart';
+import '../protocols/serial_ffe0_protocol.dart';
+import '../protocols/sole_protocol.dart';
 import '../theme/app_theme.dart';
+import 'menubar_bridge.dart';
 
 class DiscoveredTreadmill {
   const DiscoveredTreadmill({
@@ -39,11 +47,15 @@ class DiscoveredTreadmill {
 }
 
 class TreadmillBleController extends ChangeNotifier {
-  TreadmillBleController({bool enableBle = true}) {
+  TreadmillBleController({bool enableBle = true}) : _enableBle = enableBle {
     if (enableBle) {
+      _menuBar.setActionHandler(_handleMenuBarAction);
       _init();
     }
   }
+
+  final bool _enableBle;
+  final MenuBarBridge _menuBar = MenuBarBridge();
 
   static const String _prefSpeedUnit = 'speed_unit';
   static const String _prefAutoReconnect = 'auto_reconnect';
@@ -55,6 +67,8 @@ class TreadmillBleController extends ChangeNotifier {
   static const String _prefThemePreset = 'theme_preset';
   static const String _prefCustomWorkouts = 'custom_workouts';
   static const String _prefWorkoutHistory = 'workout_history';
+  static const String _prefDeviceProfiles = 'device_profiles';
+  static const String _prefDailyGoalMinutes = 'daily_goal_minutes';
   static const int _maxHistoryEntries = 200;
   static const List<int> _reconnectDelaysSec = [1, 2, 4, 8, 12, 15];
   static const Duration _watchdogTimeout = Duration(seconds: 5);
@@ -87,6 +101,37 @@ class TreadmillBleController extends ChangeNotifier {
   double targetInclinePercent = 0.0;
   InclineRange inclineRange = InclineRange.unsupported;
   bool demoSimulateIncline = false;
+  bool demoSimulateHeartRate = false;
+  KingSmithMode kingSmithMode = KingSmithMode.manual;
+  int dailyGoalMinutes = 30;
+  Map<String, DeviceProfile> deviceProfiles = {};
+  DeviceProfile? get activeDeviceProfile =>
+      savedDeviceId != null && !isDemoMode ? deviceProfiles[savedDeviceId] : null;
+  DailyGoalProgress get dailyGoalProgress => DailyGoalProgress.compute(
+        visibleHistory,
+        targetMinutes: dailyGoalMinutes,
+        activeSessionSeconds: telemetry.runState == TreadmillRunState.running ||
+                telemetry.runState == TreadmillRunState.paused
+            ? _session.totalElapsedSeconds
+            : 0,
+      );
+
+  // Heart rate monitor (BLE 0x180D) state
+  bool isScanningHr = false;
+  bool isHrConnected = false;
+  String? connectedHrName;
+  int? liveHeartRateBpm;
+  final Map<String, DiscoveredTreadmill> _discoveredHrById = {};
+  List<DiscoveredTreadmill> get discoveredHrDevices {
+    final list = _discoveredHrById.values.toList();
+    list.sort((a, b) => b.rssi.compareTo(a.rssi));
+    return list;
+  }
+
+  // Record Remote (15s raw RX diagnostics capture)
+  bool isRecordingRemote = false;
+  int remoteRecordSecondsLeft = 0;
+
   SpeedUnit speedUnit = SpeedUnit.kmh;
   List<GattServiceInfo> discoveredGatt = [];
   Map<String, String> readableCharacteristics = {};
@@ -123,6 +168,14 @@ class TreadmillBleController extends ChangeNotifier {
   Timer? _reconnectTimer;
   Timer? _idleReleaseTimer;
   Timer? _demoTimer;
+  Timer? _remoteRecordTimer;
+  BluetoothDevice? _hrDevice;
+  StreamSubscription<List<int>>? _hrNotifySub;
+  StreamSubscription<BluetoothConnectionState>? _hrConnStateSub;
+  bool _ftmsRetriedAfterReset = false;
+  int _sessionHrSum = 0;
+  int _sessionHrSamples = 0;
+  int _sessionMaxHrBpm = 0;
   bool _triedAndroidLocationFallback = false;
   DateTime? _lastRxAt;
   DateTime? _pollingStartedAt;
@@ -187,6 +240,8 @@ class TreadmillBleController extends ChangeNotifier {
     keepScreenAwake = _prefs?.getBool(_prefKeepScreenAwake) ?? true;
     customWorkouts = WorkoutPlan.decodeList(_prefs?.getString(_prefCustomWorkouts));
     workoutHistory = WorkoutSessionRecord.decodeList(_prefs?.getString(_prefWorkoutHistory));
+    deviceProfiles = DeviceProfile.decodeMap(_prefs?.getString(_prefDeviceProfiles));
+    dailyGoalMinutes = _prefs?.getInt(_prefDailyGoalMinutes) ?? 30;
     final storedTheme = _prefs?.getString(_prefThemeMode);
     themeMode = switch (storedTheme) {
       'dark' => ThemeMode.dark,
@@ -246,6 +301,10 @@ class TreadmillBleController extends ChangeNotifier {
         );
         _discoveredById[id] = entry;
 
+        if (services.contains(HeartRateProtocol.serviceUuid)) {
+          _discoveredHrById[id] = entry;
+        }
+
         if (autoReconnect &&
             !_userDisconnected &&
             !isConnected &&
@@ -267,6 +326,13 @@ class TreadmillBleController extends ChangeNotifier {
     if (device != null) {
       unawaited(device.disconnect().catchError((_) {}));
     }
+    final hrDevice = _hrDevice;
+    if (hrDevice != null) {
+      unawaited(hrDevice.disconnect().catchError((_) {}));
+    }
+    _hrNotifySub?.cancel();
+    _hrConnStateSub?.cancel();
+    _remoteRecordTimer?.cancel();
     _adapterSub?.cancel();
     _scanSub?.cancel();
     _isScanningSub?.cancel();
@@ -391,11 +457,44 @@ class TreadmillBleController extends ChangeNotifier {
     });
   }
 
+  Future<void> _handleMenuBarAction(String action, dynamic arg) async {
+    switch (action) {
+      case 'start':
+        if (isConnected) await start();
+      case 'pause':
+        if (isConnected) await pause();
+      case 'stop':
+        if (isConnected) await stop();
+      case 'adjustSpeed':
+        if (isConnected && arg is num) {
+          await adjustSpeed(arg.toDouble());
+        }
+    }
+  }
+
+  void _syncMenuBar() {
+    if (!_enableBle) return;
+    final speedVal = telemetry.runState == TreadmillRunState.running
+        ? telemetry.speedKmh
+        : targetSpeedKmh;
+    final displaySpeed = speedUnit.toDisplay(speedVal).toStringAsFixed(1);
+    _menuBar.updateState(
+      connected: isConnected,
+      deviceName: connectedDeviceName,
+      runStateLabel: telemetry.runState.label,
+      isRunning: telemetry.runState == TreadmillRunState.running,
+      isPaused: telemetry.runState == TreadmillRunState.paused,
+      speedLabel: '$displaySpeed ${speedUnit.label}',
+      elapsed: telemetry.formattedElapsedTime,
+    );
+  }
+
   void _notify() {
     _syncWakelock();
     _syncIdleReleaseTimer();
     _syncClockTicker();
     _syncWorkoutTimer();
+    _syncMenuBar();
     if (!_disposed) {
       notifyListeners();
     }
@@ -553,6 +652,205 @@ class TreadmillBleController extends ChangeNotifier {
     });
   }
 
+  void setDailyGoalMinutes(int minutes) {
+    dailyGoalMinutes = minutes.clamp(5, 360);
+    unawaited(_prefs?.setInt(_prefDailyGoalMinutes, dailyGoalMinutes));
+    _notify();
+  }
+
+  void updateActiveDeviceProfile(DeviceProfile profile) {
+    if (profile.deviceId.isEmpty) return;
+    if (profile.hasOverrides) {
+      deviceProfiles[profile.deviceId] = profile;
+    } else {
+      deviceProfiles.remove(profile.deviceId);
+    }
+    unawaited(
+      _prefs?.setString(
+        _prefDeviceProfiles,
+        DeviceProfile.encodeMap(deviceProfiles),
+      ),
+    );
+    _syncActiveInclineRange();
+    if (profile.customMaxSpeedKmh != null &&
+        profile.customMaxSpeedKmh! > speedRange.minKmh) {
+      speedRange = SpeedRange.safe(
+        minKmh: speedRange.minKmh,
+        maxKmh: profile.customMaxSpeedKmh!,
+        incrementKmh: speedRange.incrementKmh,
+      );
+      targetSpeedKmh = speedRange.clamp(targetSpeedKmh);
+    }
+    _log('INFO', 'Updated device profile for ${connectedDeviceName ?? profile.deviceId}');
+    _notify();
+  }
+
+  void resetActiveDeviceProfile() {
+    final id = savedDeviceId;
+    if (id == null) return;
+    deviceProfiles.remove(id);
+    unawaited(
+      _prefs?.setString(
+        _prefDeviceProfiles,
+        DeviceProfile.encodeMap(deviceProfiles),
+      ),
+    );
+    _syncActiveInclineRange();
+    _log('INFO', 'Reset device profile to defaults');
+    _notify();
+  }
+
+  Future<void> setKingSmithMode(KingSmithMode mode) async {
+    kingSmithMode = mode;
+    _notify();
+    if (!isConnected || activeProtocol != TreadmillProtocol.kingSmith) return;
+    await _write(
+      mode == KingSmithMode.auto
+          ? KingSmithProtocol.autoModeCommand()
+          : KingSmithProtocol.manualModeCommand(),
+      service: KingSmithProtocol.serviceUuid,
+      charUuid: KingSmithProtocol.writeUuid,
+      label: mode == KingSmithMode.auto ? 'KingSmith Auto Mode' : 'KingSmith Manual Mode',
+    );
+  }
+
+  Future<void> startHrScan() async {
+    if (!await _ensurePermissions()) return;
+    if (adapterState != BluetoothAdapterState.on) {
+      lastError = 'Bluetooth is $adapterStateLabel';
+      _notify();
+      return;
+    }
+    _discoveredHrById.clear();
+    isScanningHr = true;
+    _notify();
+    try {
+      await FlutterBluePlus.startScan(
+        withServices: [Guid('180D')],
+        timeout: const Duration(seconds: 12),
+      );
+    } catch (e) {
+      _log('ERR', 'HR scan failed: $e');
+    } finally {
+      isScanningHr = false;
+      _notify();
+    }
+  }
+
+  Future<void> stopHrScan() async {
+    isScanningHr = false;
+    await stopScan();
+    _notify();
+  }
+
+  Future<void> connectHr(DiscoveredTreadmill target) async {
+    if (!await _ensurePermissions()) return;
+    await stopHrScan();
+    await disconnectHr();
+    _hrDevice = target.device;
+    connectedHrName = target.name;
+    _log('INFO', 'Connecting HR monitor: ${target.name}');
+    _notify();
+
+    _hrConnStateSub = target.device.connectionState.listen((state) {
+      if (state == BluetoothConnectionState.disconnected && isHrConnected) {
+        _log('INFO', 'HR monitor disconnected');
+        unawaited(disconnectHr());
+      }
+    });
+
+    try {
+      await target.device.connect(
+        license: License.nonprofit,
+        timeout: const Duration(seconds: 10),
+      );
+      final services = await target.device.discoverServices();
+      for (final svc in services) {
+        if (normalizeBleUuid(svc.uuid.str) == HeartRateProtocol.serviceUuid) {
+          for (final ch in svc.characteristics) {
+            if (normalizeBleUuid(ch.uuid.str) ==
+                HeartRateProtocol.measurementUuid) {
+              _hrNotifySub = ch.onValueReceived.listen((data) {
+                final sample = HeartRateProtocol.decodeMeasurement(data);
+                if (sample != null && sample.bpm > 0) {
+                  liveHeartRateBpm = sample.bpm;
+                  telemetry = telemetry.copyWith(heartRateBpm: sample.bpm);
+                  if (telemetry.runState == TreadmillRunState.running) {
+                    _sessionHrSum += sample.bpm;
+                    _sessionHrSamples++;
+                    if (sample.bpm > _sessionMaxHrBpm) {
+                      _sessionMaxHrBpm = sample.bpm;
+                    }
+                  }
+                  _notify();
+                }
+              });
+              await ch.setNotifyValue(true);
+              isHrConnected = true;
+              _log('INFO', 'HR notifications enabled on ${target.name}');
+              _notify();
+              return;
+            }
+          }
+        }
+      }
+      _log('ERR', 'HR service 180D/2A37 not found on ${target.name}');
+      await disconnectHr();
+    } catch (e) {
+      _log('ERR', 'HR connect failed: $e');
+      await disconnectHr();
+    }
+  }
+
+  Future<void> disconnectHr() async {
+    await _hrNotifySub?.cancel();
+    _hrNotifySub = null;
+    await _hrConnStateSub?.cancel();
+    _hrConnStateSub = null;
+    final dev = _hrDevice;
+    _hrDevice = null;
+    if (dev != null) {
+      try {
+        await dev.disconnect();
+      } catch (_) {}
+    }
+    isHrConnected = false;
+    connectedHrName = null;
+    liveHeartRateBpm = null;
+    telemetry = telemetry.copyWith(clearHeartRate: true);
+    _notify();
+  }
+
+  Future<void> startRemoteRecording({
+    void Function(String report)? onComplete,
+  }) async {
+    if (isRecordingRemote) return;
+    _lastLoggedRx.clear();
+    isRecordingRemote = true;
+    remoteRecordSecondsLeft = 15;
+    _log(
+      'INFO',
+      'REMOTE CAPTURE STARTED (15s) — press Start, Speed+, Speed-, Stop on your remote',
+    );
+    _notify();
+
+    _remoteRecordTimer?.cancel();
+    _remoteRecordTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      remoteRecordSecondsLeft--;
+      if (remoteRecordSecondsLeft <= 0) {
+        timer.cancel();
+        _remoteRecordTimer = null;
+        isRecordingRemote = false;
+        remoteRecordSecondsLeft = 0;
+        _log('INFO', 'REMOTE CAPTURE COMPLETE');
+        final report = buildDiagnosticsReport();
+        unawaited(Clipboard.setData(ClipboardData(text: report)));
+        onComplete?.call(report);
+      }
+      _notify();
+    });
+  }
+
   void _resetSessionRecordTracking() {
     _sessionStartedAt = null;
     _sessionMaxSpeedKmh = 0;
@@ -561,11 +859,19 @@ class TreadmillBleController extends ChangeNotifier {
     _sessionElevationGainMeters = 0;
     _sessionMaxInclinePercent = 0;
     _lastElevationDistanceMeters = 0;
+    _sessionHrSum = 0;
+    _sessionHrSamples = 0;
+    _sessionMaxHrBpm = 0;
     _sessionWorkoutName = null;
     _sessionRecorded = false;
   }
 
   void _syncActiveInclineRange() {
+    if (activeDeviceProfile?.disableIncline == true) {
+      inclineRange = InclineRange.unsupported;
+      targetInclinePercent = 0.0;
+      return;
+    }
     if (isDemoMode) {
       inclineRange = demoSimulateIncline
           ? const InclineRange(
@@ -578,8 +884,16 @@ class TreadmillBleController extends ChangeNotifier {
       inclineRange = (_ftmsSupportsInclineTarget && _ftmsInclineRange != null)
           ? _ftmsInclineRange!
           : InclineRange.unsupported;
-    } else if (activeProtocol == TreadmillProtocol.fitShow) {
+    } else if (activeProtocol == TreadmillProtocol.fitShow ||
+        activeProtocol == TreadmillProtocol.serialFfe0 ||
+        activeProtocol == TreadmillProtocol.sole) {
       inclineRange = _fitShowInclineRange ?? InclineRange.unsupported;
+    } else if (activeProtocol == TreadmillProtocol.domyos) {
+      inclineRange = const InclineRange(
+        minPercent: 0,
+        maxPercent: 10,
+        incrementPercent: 1.0,
+      );
     } else {
       inclineRange = InclineRange.unsupported;
     }
@@ -618,6 +932,10 @@ class TreadmillBleController extends ChangeNotifier {
       completedPlan: completedPlan,
       elevationGainMeters: _sessionElevationGainMeters,
       maxInclinePercent: _sessionMaxInclinePercent,
+      avgHeartRateBpm: _sessionHrSamples > 0
+          ? (_sessionHrSum / _sessionHrSamples).round()
+          : null,
+      maxHeartRateBpm: _sessionMaxHrBpm > 0 ? _sessionMaxHrBpm : null,
     );
     _sessionRecorded = true;
     if (isDemoMode) {
@@ -733,6 +1051,23 @@ class TreadmillBleController extends ChangeNotifier {
   }
 
   // MARK: - Demo / Preview Mode
+
+  void setDemoSimulateHeartRate(bool enabled) {
+    demoSimulateHeartRate = enabled;
+    if (isDemoMode) {
+      if (enabled) {
+        final bpm = (92 + (targetSpeedKmh * 8.0) + (targetInclinePercent * 2.0))
+            .round()
+            .clamp(65, 185);
+        liveHeartRateBpm = bpm;
+        telemetry = telemetry.copyWith(heartRateBpm: bpm);
+      } else if (!isHrConnected) {
+        liveHeartRateBpm = null;
+        telemetry = telemetry.copyWith(clearHeartRate: true);
+      }
+      _notify();
+    }
+  }
 
   void setDemoSimulateIncline(bool enabled) {
     demoSimulateIncline = enabled;
@@ -967,6 +1302,16 @@ class TreadmillBleController extends ChangeNotifier {
           _sessionMaxInclinePercent = nextIncline;
         }
       }
+      int? nextHr = liveHeartRateBpm;
+      if (demoSimulateHeartRate) {
+        final base = 92 + (nextSpeed * 8.0) + (nextIncline * 2.0);
+        final wobble = (nextElapsed % 5) - 2;
+        nextHr = (base + wobble).round().clamp(65, 185);
+        liveHeartRateBpm = nextHr;
+        _sessionHrSum += nextHr;
+        _sessionHrSamples++;
+        if (nextHr > _sessionMaxHrBpm) _sessionMaxHrBpm = nextHr;
+      }
       telemetry = _session.applyTelemetry(
         TreadmillTelemetry(
           runState: TreadmillRunState.running,
@@ -975,6 +1320,7 @@ class TreadmillBleController extends ChangeNotifier {
           elapsedSeconds: nextElapsed,
           distanceMeters: nextDist,
           calories: nextKcal,
+          heartRateBpm: nextHr,
         ),
       );
       if (workoutRunner.hasActivePlan) {
@@ -1338,6 +1684,7 @@ class TreadmillBleController extends ChangeNotifier {
     inclineRange = InclineRange.unsupported;
     targetInclinePercent = 0.0;
     _ftmsControlGranted = false;
+    _ftmsRetriedAfterReset = false;
     _ftmsSupportsInclineTarget = false;
     _ftmsInclineRange = null;
     _fitShowInclineRange = null;
@@ -1402,27 +1749,17 @@ class TreadmillBleController extends ChangeNotifier {
   }
 
   Future<void> _detectProtocols() async {
-    final hasFtms = (_chars[FtmsProtocol.serviceUuid]?[FtmsProtocol.controlPointUuid] != null) ||
-        (_chars[FtmsProtocol.serviceUuid]?[FtmsProtocol.treadmillDataUuid] != null);
-    final hasFitShow = (_chars[FitShowProtocol.serviceUuid]?[FitShowProtocol.notifyUuid] != null) ||
-        (_chars[FitShowProtocol.serviceUuid]?[FitShowProtocol.writeUuid] != null);
-    final hasKingSmith = (_chars[KingSmithProtocol.serviceUuid]?[KingSmithProtocol.notifyUuid] != null) ||
-        (_chars[KingSmithProtocol.serviceUuid]?[KingSmithProtocol.writeUuid] != null);
+    final servicesMap = <String, Set<String>>{};
+    _chars.forEach((svc, map) {
+      servicesMap[svc] = map.keys.toSet();
+    });
 
-    final hasHuaweiLock = _chars[FtmsProtocol.serviceUuid]?[FtmsProtocol.huaweiExtensionUuid] != null;
-    final upperName = (connectedDeviceName ?? '').toUpperCase();
-    final isFitShowNamed = upperName.startsWith('FS-') || upperName.startsWith('LJJ-');
-
-    final found = <TreadmillProtocol>[];
-    if (hasFitShow && (isFitShowNamed || hasHuaweiLock)) {
-      found.add(TreadmillProtocol.fitShow);
-      if (hasFtms) found.add(TreadmillProtocol.ftms);
-      if (hasKingSmith) found.add(TreadmillProtocol.kingSmith);
-    } else {
-      if (hasFtms) found.add(TreadmillProtocol.ftms);
-      if (hasFitShow) found.add(TreadmillProtocol.fitShow);
-      if (hasKingSmith) found.add(TreadmillProtocol.kingSmith);
-    }
+    final profile = activeDeviceProfile;
+    final found = ProtocolRegistry.detectProtocols(
+      deviceName: connectedDeviceName ?? '',
+      servicesAndChars: servicesMap,
+      preferredProtocol: profile?.preferredProtocol,
+    );
 
     // Read FTMS speed/incline ranges & features up front when available
     await _readIfReadable(FtmsProtocol.serviceUuid, FtmsProtocol.speedRangeUuid);
@@ -1431,6 +1768,15 @@ class TreadmillBleController extends ChangeNotifier {
     await _readIfReadable('180A', '2A29');
     await _readIfReadable('180A', '2A24');
     await _readIfReadable('180A', '2A25');
+
+    if (profile?.customMaxSpeedKmh != null &&
+        profile!.customMaxSpeedKmh! > speedRange.minKmh) {
+      speedRange = SpeedRange.safe(
+        minKmh: speedRange.minKmh,
+        maxKmh: profile.customMaxSpeedKmh!,
+        incrementKmh: speedRange.incrementKmh,
+      );
+    }
 
     availableProtocols = found;
     activeProtocol = found.isNotEmpty ? found.first : TreadmillProtocol.unknown;
@@ -1538,6 +1884,82 @@ class TreadmillBleController extends ChangeNotifier {
             service: KingSmithProtocol.serviceUuid,
             charUuid: KingSmithProtocol.writeUuid,
             label: 'KingSmith Poll',
+            logTx: false,
+          ));
+        });
+
+      case TreadmillProtocol.serialFfe0:
+        await _subscribe(
+          SerialFfe0Protocol.serviceUuid,
+          SerialFfe0Protocol.notifyUuid,
+        );
+        if (gen != _activationGeneration || !isConnected) return;
+        final writeChar = _chars[SerialFfe0Protocol.serviceUuid]
+                    ?[SerialFfe0Protocol.altWriteUuid] !=
+                null
+            ? SerialFfe0Protocol.altWriteUuid
+            : SerialFfe0Protocol.writeUuid;
+        for (final (bytes, label) in <(List<int>, String)>[
+          (SerialFfe0Protocol.initUserCommand(), 'Serial Init User'),
+          (SerialFfe0Protocol.infoModelCommand(), 'Serial Init Model'),
+          (SerialFfe0Protocol.infoSpeedCommand(), 'Serial Query Speed'),
+          (SerialFfe0Protocol.infoInclineCommand(), 'Serial Query Incline'),
+        ]) {
+          if (gen != _activationGeneration || !isConnected) return;
+          await _write(
+            bytes,
+            service: SerialFfe0Protocol.serviceUuid,
+            charUuid: writeChar,
+            label: label,
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+        }
+        if (gen != _activationGeneration || !isConnected) return;
+        _pollingStartedAt = DateTime.now();
+        _lastRxAt = DateTime.now();
+        _pollTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+          if (!isConnected || activeProtocol != TreadmillProtocol.serialFfe0) return;
+          if (_checkWatchdog()) return;
+          unawaited(_write(
+            SerialFfe0Protocol.statusPollCommand(),
+            service: SerialFfe0Protocol.serviceUuid,
+            charUuid: writeChar,
+            label: 'Serial Poll',
+            logTx: false,
+          ));
+        });
+
+      case TreadmillProtocol.sole:
+        await _subscribe(SoleProtocol.serviceUuid, SoleProtocol.notifyUuid);
+        if (gen != _activationGeneration || !isConnected) return;
+        await _write(
+          SoleProtocol.deviceInfoCommand(),
+          service: SoleProtocol.serviceUuid,
+          charUuid: SoleProtocol.writeUuid,
+          label: 'Sole DeviceInfo',
+        );
+        _pollingStartedAt = DateTime.now();
+        _lastRxAt = DateTime.now();
+
+      case TreadmillProtocol.domyos:
+        await _subscribe(DomyosProtocol.serviceUuid, DomyosProtocol.notifyUuid);
+        if (gen != _activationGeneration || !isConnected) return;
+        await _write(
+          DomyosProtocol.initCommand(),
+          service: DomyosProtocol.serviceUuid,
+          charUuid: DomyosProtocol.writeUuid,
+          label: 'Domyos Init',
+        );
+        _pollingStartedAt = DateTime.now();
+        _lastRxAt = DateTime.now();
+        _pollTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+          if (!isConnected || activeProtocol != TreadmillProtocol.domyos) return;
+          if (_checkWatchdog()) return;
+          unawaited(_write(
+            DomyosProtocol.pollCommand(),
+            service: DomyosProtocol.serviceUuid,
+            charUuid: DomyosProtocol.writeUuid,
+            label: 'Domyos Poll',
             logTx: false,
           ));
         });
@@ -1686,10 +2108,14 @@ class TreadmillBleController extends ChangeNotifier {
         telemetry = telemetry.copyWith(runState: TreadmillRunState.starting);
         _notify();
         await _write(
-          KingSmithProtocol.manualModeCommand(),
+          kingSmithMode == KingSmithMode.auto
+              ? KingSmithProtocol.autoModeCommand()
+              : KingSmithProtocol.manualModeCommand(),
           service: KingSmithProtocol.serviceUuid,
           charUuid: KingSmithProtocol.writeUuid,
-          label: 'KingSmith Manual Mode',
+          label: kingSmithMode == KingSmithMode.auto
+              ? 'KingSmith Auto Mode'
+              : 'KingSmith Manual Mode',
         );
         await Future<void>.delayed(const Duration(milliseconds: 200));
         await _write(
@@ -1700,6 +2126,72 @@ class TreadmillBleController extends ChangeNotifier {
         );
         await Future<void>.delayed(const Duration(milliseconds: 250));
         await setSpeed(targetSpeedKmh);
+
+      case TreadmillProtocol.serialFfe0:
+        final writeChar = _serialFfe0WriteChar;
+        telemetry = telemetry.copyWith(runState: TreadmillRunState.starting);
+        _notify();
+        await _write(
+          SerialFfe0Protocol.startCommand(),
+          service: SerialFfe0Protocol.serviceUuid,
+          charUuid: writeChar,
+          label: 'Serial Start',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        await _write(
+          SerialFfe0Protocol.setTargetSpeedCommand(
+            _toHardwareSpeed(targetSpeedKmh),
+            incline: inclineRange.isSupported ? targetInclinePercent.round() : 0,
+            range: speedRange,
+          ),
+          service: SerialFfe0Protocol.serviceUuid,
+          charUuid: writeChar,
+          label: 'Serial Run ${targetSpeedKmh.toStringAsFixed(1)} km/h',
+        );
+
+      case TreadmillProtocol.sole:
+        telemetry = telemetry.copyWith(runState: TreadmillRunState.starting);
+        _notify();
+        await _write(
+          SoleProtocol.startCommand(),
+          service: SoleProtocol.serviceUuid,
+          charUuid: SoleProtocol.writeUuid,
+          label: 'Sole Start',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        await _write(
+          SoleProtocol.setSpeedCommand(
+            _toHardwareSpeed(targetSpeedKmh),
+            range: speedRange,
+          ),
+          service: SoleProtocol.serviceUuid,
+          charUuid: SoleProtocol.writeUuid,
+          label: 'Sole Speed ${targetSpeedKmh.toStringAsFixed(1)} km/h',
+        );
+
+      case TreadmillProtocol.domyos:
+        telemetry = telemetry.copyWith(runState: TreadmillRunState.starting);
+        _notify();
+        await _write(
+          DomyosProtocol.startCommand(),
+          service: DomyosProtocol.serviceUuid,
+          charUuid: DomyosProtocol.writeUuid,
+          label: 'Domyos Start',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        await _write(
+          DomyosProtocol.setTargetCommand(
+            _toHardwareSpeed(targetSpeedKmh),
+            inclineRange.isSupported ? targetInclinePercent : 0,
+            speedRange: speedRange,
+            inclineRange: inclineRange.isSupported
+                ? inclineRange
+                : const InclineRange(minPercent: 0, maxPercent: 10, incrementPercent: 1),
+          ),
+          service: DomyosProtocol.serviceUuid,
+          charUuid: DomyosProtocol.writeUuid,
+          label: 'Domyos Target ${targetSpeedKmh.toStringAsFixed(1)} km/h',
+        );
 
       case TreadmillProtocol.unknown:
         lastError = 'No supported protocol detected.';
@@ -1768,7 +2260,8 @@ class TreadmillBleController extends ChangeNotifier {
         _pausedResumeSpeedKmh = telemetry.speedKmh >= speedRange.minKmh
             ? telemetry.speedKmh
             : targetSpeedKmh;
-        if (_fitShowHardwarePauseUnsupported) {
+        if (_fitShowHardwarePauseUnsupported ||
+            activeDeviceProfile?.forceSoftPause == true) {
           await _triggerFitShowSoftPause();
           return;
         }
@@ -1816,6 +2309,35 @@ class TreadmillBleController extends ChangeNotifier {
           service: KingSmithProtocol.serviceUuid,
           charUuid: KingSmithProtocol.writeUuid,
           label: 'KingSmith Pause/Stop',
+        );
+      case TreadmillProtocol.serialFfe0:
+        telemetry = telemetry.copyWith(runState: TreadmillRunState.paused);
+        _notify();
+        await _write(
+          activeDeviceProfile?.forceSoftPause == true
+              ? SerialFfe0Protocol.stopCommand()
+              : SerialFfe0Protocol.pauseCommand(supportsV11: _fitShowSupportsPauseV11),
+          service: SerialFfe0Protocol.serviceUuid,
+          charUuid: _serialFfe0WriteChar,
+          label: 'Serial Pause',
+        );
+      case TreadmillProtocol.sole:
+        telemetry = telemetry.copyWith(runState: TreadmillRunState.paused);
+        _notify();
+        await _write(
+          SoleProtocol.pauseCommand(),
+          service: SoleProtocol.serviceUuid,
+          charUuid: SoleProtocol.writeUuid,
+          label: 'Sole Pause',
+        );
+      case TreadmillProtocol.domyos:
+        telemetry = telemetry.copyWith(runState: TreadmillRunState.paused);
+        _notify();
+        await _write(
+          DomyosProtocol.stopCommand(),
+          service: DomyosProtocol.serviceUuid,
+          charUuid: DomyosProtocol.writeUuid,
+          label: 'Domyos Pause/Stop',
         );
       case TreadmillProtocol.unknown:
         break;
@@ -1932,6 +2454,27 @@ class TreadmillBleController extends ChangeNotifier {
           charUuid: KingSmithProtocol.writeUuid,
           label: 'KingSmith Stop',
         );
+      case TreadmillProtocol.serialFfe0:
+        await _write(
+          SerialFfe0Protocol.stopCommand(),
+          service: SerialFfe0Protocol.serviceUuid,
+          charUuid: _serialFfe0WriteChar,
+          label: 'Serial Stop',
+        );
+      case TreadmillProtocol.sole:
+        await _write(
+          SoleProtocol.stopCommand(),
+          service: SoleProtocol.serviceUuid,
+          charUuid: SoleProtocol.writeUuid,
+          label: 'Sole Stop',
+        );
+      case TreadmillProtocol.domyos:
+        await _write(
+          DomyosProtocol.stopCommand(),
+          service: DomyosProtocol.serviceUuid,
+          charUuid: DomyosProtocol.writeUuid,
+          label: 'Domyos Stop',
+        );
       case TreadmillProtocol.unknown:
         break;
     }
@@ -1958,11 +2501,12 @@ class TreadmillBleController extends ChangeNotifier {
       return;
     }
 
+    final hwSpeed = _toHardwareSpeed(targetSpeedKmh);
     switch (activeProtocol) {
       case TreadmillProtocol.fitShow:
         await _write(
           FitShowProtocol.setTargetSpeedCommand(
-            targetSpeedKmh,
+            hwSpeed,
             incline: inclineRange.isSupported
                 ? targetInclinePercent.round()
                 : telemetry.inclinePercent.round(),
@@ -1974,17 +2518,49 @@ class TreadmillBleController extends ChangeNotifier {
         );
       case TreadmillProtocol.ftms:
         await _write(
-          FtmsProtocol.setTargetSpeedCommand(targetSpeedKmh, range: speedRange),
+          FtmsProtocol.setTargetSpeedCommand(hwSpeed, range: speedRange),
           service: FtmsProtocol.serviceUuid,
           charUuid: FtmsProtocol.controlPointUuid,
           label: 'FTMS Speed ${targetSpeedKmh.toStringAsFixed(1)} km/h',
         );
       case TreadmillProtocol.kingSmith:
         await _write(
-          KingSmithProtocol.setSpeedCommand(targetSpeedKmh, range: speedRange),
+          KingSmithProtocol.setSpeedCommand(hwSpeed, range: speedRange),
           service: KingSmithProtocol.serviceUuid,
           charUuid: KingSmithProtocol.writeUuid,
           label: 'KingSmith Speed ${targetSpeedKmh.toStringAsFixed(1)} km/h',
+        );
+      case TreadmillProtocol.serialFfe0:
+        await _write(
+          SerialFfe0Protocol.setTargetSpeedCommand(
+            hwSpeed,
+            incline: inclineRange.isSupported ? targetInclinePercent.round() : 0,
+            range: speedRange,
+          ),
+          service: SerialFfe0Protocol.serviceUuid,
+          charUuid: _serialFfe0WriteChar,
+          label: 'Serial Speed ${targetSpeedKmh.toStringAsFixed(1)} km/h',
+        );
+      case TreadmillProtocol.sole:
+        await _write(
+          SoleProtocol.setSpeedCommand(hwSpeed, range: speedRange),
+          service: SoleProtocol.serviceUuid,
+          charUuid: SoleProtocol.writeUuid,
+          label: 'Sole Speed ${targetSpeedKmh.toStringAsFixed(1)} km/h',
+        );
+      case TreadmillProtocol.domyos:
+        await _write(
+          DomyosProtocol.setTargetCommand(
+            hwSpeed,
+            inclineRange.isSupported ? targetInclinePercent : 0,
+            speedRange: speedRange,
+            inclineRange: inclineRange.isSupported
+                ? inclineRange
+                : const InclineRange(minPercent: 0, maxPercent: 10, incrementPercent: 1),
+          ),
+          service: DomyosProtocol.serviceUuid,
+          charUuid: DomyosProtocol.writeUuid,
+          label: 'Domyos Speed ${targetSpeedKmh.toStringAsFixed(1)} km/h',
         );
       case TreadmillProtocol.unknown:
         break;
@@ -2037,10 +2613,63 @@ class TreadmillBleController extends ChangeNotifier {
           charUuid: FtmsProtocol.controlPointUuid,
           label: 'FTMS Incline ${targetInclinePercent.toStringAsFixed(1)}%',
         );
+      case TreadmillProtocol.serialFfe0:
+        await _write(
+          SerialFfe0Protocol.setTargetSpeedCommand(
+            _toHardwareSpeed(targetSpeedKmh),
+            incline: targetInclinePercent.round(),
+            range: speedRange,
+          ),
+          service: SerialFfe0Protocol.serviceUuid,
+          charUuid: _serialFfe0WriteChar,
+          label: 'Serial Incline ${targetInclinePercent.round()}%',
+        );
+      case TreadmillProtocol.sole:
+        await _write(
+          SoleProtocol.setInclineCommand(
+            targetInclinePercent,
+            range: inclineRange,
+          ),
+          service: SoleProtocol.serviceUuid,
+          charUuid: SoleProtocol.writeUuid,
+          label: 'Sole Incline ${targetInclinePercent.round()}%',
+        );
+      case TreadmillProtocol.domyos:
+        await _write(
+          DomyosProtocol.setTargetCommand(
+            _toHardwareSpeed(targetSpeedKmh),
+            targetInclinePercent,
+            speedRange: speedRange,
+            inclineRange: inclineRange,
+          ),
+          service: DomyosProtocol.serviceUuid,
+          charUuid: DomyosProtocol.writeUuid,
+          label: 'Domyos Incline ${targetInclinePercent.round()}%',
+        );
       case TreadmillProtocol.kingSmith:
       case TreadmillProtocol.unknown:
         break;
     }
+  }
+
+  String get _serialFfe0WriteChar =>
+      _chars[SerialFfe0Protocol.serviceUuid]?[SerialFfe0Protocol.altWriteUuid] !=
+              null
+          ? SerialFfe0Protocol.altWriteUuid
+          : SerialFfe0Protocol.writeUuid;
+
+  double _toHardwareSpeed(double kmh) {
+    if (activeDeviceProfile?.hardwareReportsMph == true) {
+      return kmh / 1.609344;
+    }
+    return kmh;
+  }
+
+  double _fromHardwareSpeed(double raw) {
+    if (activeDeviceProfile?.hardwareReportsMph == true) {
+      return raw * 1.609344;
+    }
+    return raw;
   }
 
   Future<void> adjustIncline(double delta) async {
@@ -2110,7 +2739,7 @@ class TreadmillBleController extends ChangeNotifier {
 
     final prev = _lastLoggedRx[key];
     final changed = prev == null || !listEquals(prev, data);
-    if (!isStreaming || isFitShowNonStatus || changed) {
+    if (isRecordingRemote || !isStreaming || isFitShowNonStatus || changed) {
       _lastLoggedRx[key] = List<int>.from(data);
       _log('RX', '$key: ${hexString(data)}');
     }
@@ -2171,9 +2800,32 @@ class TreadmillBleController extends ChangeNotifier {
         if (resp.requestOpCode == FtmsProtocol.opRequestControl &&
             resp.resultCode == FtmsProtocol.resultSuccess) {
           _ftmsControlGranted = true;
+          _ftmsRetriedAfterReset = false;
           if (_pendingFtmsStart) {
             unawaited(_sendFtmsStartSequence());
           }
+        } else if (resp.requestOpCode == FtmsProtocol.opRequestControl &&
+            resp.resultCode == FtmsProtocol.resultOperationFailed &&
+            !_ftmsRetriedAfterReset) {
+          _ftmsRetriedAfterReset = true;
+          _log('INFO', 'FTMS Request Control failed; sending Reset (0x01) and retrying...');
+          unawaited(() async {
+            await _write(
+              FtmsProtocol.resetCommand(),
+              service: FtmsProtocol.serviceUuid,
+              charUuid: FtmsProtocol.controlPointUuid,
+              label: 'FTMS Reset',
+            );
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+            if (isConnected && activeProtocol == TreadmillProtocol.ftms) {
+              await _write(
+                FtmsProtocol.requestControlCommand(),
+                service: FtmsProtocol.serviceUuid,
+                charUuid: FtmsProtocol.controlPointUuid,
+                label: 'FTMS Request Control (Retry)',
+              );
+            }
+          }());
         } else if (resp.resultCode != FtmsProtocol.resultSuccess) {
           lastError =
               'Treadmill rejected op 0x${resp.requestOpCode.toRadixString(16).padLeft(2, '0').toUpperCase()}: $desc';
@@ -2268,8 +2920,66 @@ class TreadmillBleController extends ChangeNotifier {
         charUuid == KingSmithProtocol.notifyUuid) {
       final decoded = KingSmithProtocol.decodeStatusFrame(data, telemetry);
       if (decoded != null) {
-        telemetry = _session.applyTelemetry(decoded);
+        telemetry = _session.applyTelemetry(
+          decoded.copyWith(speedKmh: _fromHardwareSpeed(decoded.speedKmh)),
+        );
         _syncTargetSpeedIfJoiningRunningBelt();
+      }
+    } else if (service == SerialFfe0Protocol.serviceUuid &&
+        (charUuid == SerialFfe0Protocol.notifyUuid ||
+            charUuid == SerialFfe0Protocol.altWriteUuid)) {
+      final info = SerialFfe0Protocol.decodeInfoFrame(data);
+      if (info is FitShowSpeedRangeInfo) {
+        speedRange = info.range;
+        targetSpeedKmh = info.range.clamp(targetSpeedKmh);
+      } else if (info is FitShowInclineInfo) {
+        _fitShowInclineRange = info.maxIncline > info.minIncline
+            ? InclineRange.safe(
+                minPercent: info.minIncline.toDouble(),
+                maxPercent: info.maxIncline.toDouble(),
+                incrementPercent: 1.0,
+              )
+            : InclineRange.unsupported;
+        _syncActiveInclineRange();
+      } else {
+        final decoded = SerialFfe0Protocol.decodeFrame(data, telemetry);
+        if (decoded != null) {
+          telemetry = _session.applyTelemetry(
+            decoded.copyWith(speedKmh: _fromHardwareSpeed(decoded.speedKmh)),
+          );
+          _syncTargetSpeedIfJoiningRunningBelt();
+        }
+      }
+    } else if (service == SoleProtocol.serviceUuid &&
+        charUuid == SoleProtocol.notifyUuid) {
+      if (activeProtocol == TreadmillProtocol.domyos) {
+        final decoded = DomyosProtocol.decodeStatusFrame(data, telemetry);
+        if (decoded != null) {
+          telemetry = _session.applyTelemetry(
+            decoded.copyWith(speedKmh: _fromHardwareSpeed(decoded.speedKmh)),
+          );
+          _syncTargetSpeedIfJoiningRunningBelt();
+        }
+      } else {
+        final info = SoleProtocol.decodeDeviceInfo(data);
+        if (info != null) {
+          speedRange = info.speedRange;
+          targetSpeedKmh = info.speedRange.clamp(targetSpeedKmh);
+          _fitShowInclineRange = info.inclineRange;
+          _syncActiveInclineRange();
+          _log(
+            'INFO',
+            'Sole DeviceInfo: ${info.speedRange.minKmh}–${info.speedRange.maxKmh} km/h, incline 0–${info.inclineRange.maxPercent}%',
+          );
+        } else {
+          final decoded = SoleProtocol.decodeWorkoutData(data, telemetry);
+          if (decoded != null) {
+            telemetry = _session.applyTelemetry(
+              decoded.copyWith(speedKmh: _fromHardwareSpeed(decoded.speedKmh)),
+            );
+            _syncTargetSpeedIfJoiningRunningBelt();
+          }
+        }
       }
     }
 

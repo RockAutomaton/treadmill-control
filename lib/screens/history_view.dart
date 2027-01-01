@@ -1,6 +1,9 @@
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../models/daily_goal.dart';
 import '../models/workout_export.dart';
 import '../models/workout_history.dart';
 import '../models/workout_plan.dart';
@@ -323,6 +326,37 @@ class HistoryView extends StatelessWidget {
     );
   }
 
+  Future<void> _showGoalPicker(BuildContext context) async {
+    const options = [15, 20, 30, 45, 60, 90];
+    final selected = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Daily Walk Goal'),
+        content: Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: options.map((m) {
+            final isCurrent = controller.dailyGoalMinutes == m;
+            return ChoiceChip(
+              label: Text('$m min'),
+              selected: isCurrent,
+              onSelected: (_) => Navigator.of(dialogContext).pop(m),
+            );
+          }).toList(),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel'),
+          ),
+        ],
+      ),
+    );
+    if (selected != null) {
+      controller.setDailyGoalMinutes(selected);
+    }
+  }
+
   Future<void> _confirmClearAll(BuildContext context) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -359,10 +393,16 @@ class HistoryView extends StatelessWidget {
     final stats = controller.historyStats;
     final unit = controller.speedUnit;
     final records = controller.visibleHistory;
+    final goal = controller.dailyGoalProgress;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        _DailyGoalCard(
+          goal: goal,
+          onEditGoal: () => _showGoalPicker(context),
+        ),
+        const SizedBox(height: 10),
         // This Week Summary Card
         Card(
           color: cs.primaryContainer.withValues(alpha: 0.28),
@@ -629,6 +669,34 @@ class HistoryView extends StatelessWidget {
                               ),
                             ),
                           ],
+                          if (record.avgHeartRateBpm != null) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppSemanticColors.stopRed(
+                                  Theme.of(context).brightness,
+                                ).withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                '♥ ${record.avgHeartRateBpm}',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppSemanticColors.stopRed(
+                                    Theme.of(context).brightness,
+                                  ),
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                       const SizedBox(height: 2),
@@ -737,6 +805,158 @@ class HistoryView extends StatelessWidget {
       ),
     );
   }
+}
+
+class _DailyGoalCard extends StatelessWidget {
+  const _DailyGoalCard({
+    required this.goal,
+    required this.onEditGoal,
+  });
+
+  final DailyGoalProgress goal;
+  final VoidCallback onEditGoal;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final pct = (goal.progress * 100).round();
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 48,
+              height: 48,
+              child: CustomPaint(
+                painter: _GoalRingPainter(
+                  progress: goal.progress,
+                  trackColor: cs.onSurface.withValues(alpha: 0.12),
+                  activeColor: cs.primary,
+                ),
+                child: Center(
+                  child: goal.metToday
+                      ? Icon(Icons.check_rounded, size: 22, color: cs.primary)
+                      : Text(
+                          '$pct%',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            color: cs.primary,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${goal.todayMinutes} / ${goal.targetMinutes} min today',
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                  ),
+                  const SizedBox(height: 3),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      if (goal.currentStreakDays > 0)
+                        Text(
+                          '${goal.currentStreakDays}-day streak',
+                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                color: cs.primary,
+                                fontWeight: FontWeight.w700,
+                              ),
+                        )
+                      else
+                        Text(
+                          goal.metToday
+                              ? 'Goal reached!'
+                              : '${(goal.targetMinutes - goal.todayMinutes).clamp(0, 999)} min left',
+                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                color: cs.onSurfaceVariant,
+                              ),
+                        ),
+                      if (goal.bestStreakDays > 0)
+                        Text(
+                          '• Best: ${goal.bestStreakDays}d',
+                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                color: cs.onSurfaceVariant,
+                              ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            TextButton(
+              onPressed: onEditGoal,
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+              ),
+              child: const Text('Goal'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _GoalRingPainter extends CustomPainter {
+  const _GoalRingPainter({
+    required this.progress,
+    required this.trackColor,
+    required this.activeColor,
+  });
+
+  final double progress;
+  final Color trackColor;
+  final Color activeColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const stroke = 5.0;
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = (math.min(size.width, size.height) - stroke) / 2;
+    final rect = Rect.fromCircle(center: center, radius: radius);
+
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()
+        ..color = trackColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke,
+    );
+
+    if (progress > 0.005) {
+      canvas.drawArc(
+        rect,
+        -math.pi / 2,
+        2 * math.pi * progress.clamp(0.0, 1.0),
+        false,
+        Paint()
+          ..color = activeColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = stroke
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _GoalRingPainter oldDelegate) =>
+      oldDelegate.progress != progress ||
+      oldDelegate.trackColor != trackColor ||
+      oldDelegate.activeColor != activeColor;
 }
 
 class _SevenDayBarChart extends StatelessWidget {

@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../models/device_profile.dart';
 import '../models/treadmill_types.dart';
 import '../services/treadmill_ble_controller.dart';
 import '../theme/app_theme.dart';
@@ -182,6 +183,17 @@ class SettingsScreen extends StatelessWidget {
                                 value: controller.demoSimulateIncline,
                                 onChanged: controller.setDemoSimulateIncline,
                               ),
+                              const Divider(height: 1),
+                              SwitchListTile(
+                                title: const Text(
+                                  'Simulate heart rate monitor',
+                                ),
+                                subtitle: const Text(
+                                  'Preview live BPM, heart rate zones, and TCX heart rate export',
+                                ),
+                                value: controller.demoSimulateHeartRate,
+                                onChanged: controller.setDemoSimulateHeartRate,
+                              ),
                             ],
                             if (controller.savedDeviceId != null) ...[
                               const Divider(height: 1),
@@ -196,6 +208,148 @@ class SettingsScreen extends StatelessWidget {
                           ],
                         ),
                       ),
+                      const SizedBox(height: 20),
+                      _sectionHeader(context, 'Heart Rate Monitor (0x180D)'),
+                      const SizedBox(height: 8),
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (controller.isHrConnected)
+                                Row(
+                                  children: [
+                                    Icon(
+                                      Icons.favorite_rounded,
+                                      color: AppSemanticColors.stopRed(
+                                        Theme.of(context).brightness,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        '${controller.connectedHrName ?? 'HR Strap'} • ${controller.liveHeartRateBpm ?? '--'} bpm',
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                    OutlinedButton(
+                                      onPressed: controller.disconnectHr,
+                                      child: const Text('Disconnect'),
+                                    ),
+                                  ],
+                                )
+                              else ...[
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        'Pair a Bluetooth chest strap or watch to log live BPM & heart rate zones.',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall
+                                            ?.copyWith(color: cs.onSurfaceVariant),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    FilledButton.tonalIcon(
+                                      onPressed: controller.isScanningHr
+                                          ? controller.stopHrScan
+                                          : controller.startHrScan,
+                                      icon: Icon(
+                                        controller.isScanningHr
+                                            ? Icons.stop_rounded
+                                            : Icons.favorite_border_rounded,
+                                        size: 16,
+                                      ),
+                                      label: Text(
+                                        controller.isScanningHr ? 'Stop' : 'Scan HR',
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                if (controller.discoveredHrDevices.isNotEmpty) ...[
+                                  const SizedBox(height: 10),
+                                  ...controller.discoveredHrDevices.map(
+                                    (dev) => ListTile(
+                                      contentPadding: EdgeInsets.zero,
+                                      dense: true,
+                                      leading: const Icon(Icons.favorite_outline_rounded),
+                                      title: Text(dev.name),
+                                      subtitle: Text('${dev.rssi} dBm'),
+                                      trailing: FilledButton.tonal(
+                                        onPressed: () => controller.connectHr(dev),
+                                        child: const Text('Connect'),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (controller.isConnected &&
+                          !controller.isDemoMode &&
+                          controller.savedDeviceId != null) ...[
+                        const SizedBox(height: 20),
+                        _sectionHeader(context, 'Device Profile & Quirks'),
+                        const SizedBox(height: 8),
+                        Builder(
+                          builder: (context) {
+                            final profile = controller.activeDeviceProfile ??
+                                DeviceProfile(deviceId: controller.savedDeviceId!);
+                            return Card(
+                              child: Column(
+                                children: [
+                                  SwitchListTile(
+                                    title: const Text('Hardware reports mph'),
+                                    subtitle: const Text(
+                                      'Convert consoles that send mph numbers in a km/h field',
+                                    ),
+                                    value: profile.hardwareReportsMph,
+                                    onChanged: (v) =>
+                                        controller.updateActiveDeviceProfile(
+                                      profile.copyWith(hardwareReportsMph: v),
+                                    ),
+                                  ),
+                                  const Divider(height: 1),
+                                  SwitchListTile(
+                                    title: const Text('Force soft-pause'),
+                                    subtitle: const Text(
+                                      'Skip native pause opcodes and stop belt while keeping time',
+                                    ),
+                                    value: profile.forceSoftPause,
+                                    onChanged: (v) =>
+                                        controller.updateActiveDeviceProfile(
+                                      profile.copyWith(forceSoftPause: v),
+                                    ),
+                                  ),
+                                  const Divider(height: 1),
+                                  SwitchListTile(
+                                    title: const Text('Disable incline controls'),
+                                    value: profile.disableIncline,
+                                    onChanged: (v) =>
+                                        controller.updateActiveDeviceProfile(
+                                      profile.copyWith(disableIncline: v),
+                                    ),
+                                  ),
+                                  if (profile.hasOverrides) ...[
+                                    const Divider(height: 1),
+                                    ListTile(
+                                      leading: const Icon(Icons.restore_rounded),
+                                      title: const Text('Reset Device Profile'),
+                                      onTap: controller.resetActiveDeviceProfile,
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ],
                       const SizedBox(height: 20),
                       _sectionHeader(context, 'Keyboard Shortcuts'),
                       const SizedBox(height: 8),
@@ -246,6 +400,36 @@ class SettingsScreen extends StatelessWidget {
                                     },
                                     icon: const Icon(Icons.copy_rounded, size: 16),
                                     label: const Text('Copy Diagnostics'),
+                                  ),
+                                  FilledButton.tonalIcon(
+                                    onPressed: controller.isRecordingRemote
+                                        ? null
+                                        : () {
+                                            controller.startRemoteRecording(
+                                              onComplete: (_) {
+                                                if (!context.mounted) return;
+                                                ScaffoldMessenger.of(context)
+                                                    .showSnackBar(
+                                                  const SnackBar(
+                                                    content: Text(
+                                                      'Remote capture copied to clipboard',
+                                                    ),
+                                                    duration:
+                                                        Duration(seconds: 3),
+                                                  ),
+                                                );
+                                              },
+                                            );
+                                          },
+                                    icon: const Icon(
+                                      Icons.fiber_manual_record_rounded,
+                                      size: 14,
+                                    ),
+                                    label: Text(
+                                      controller.isRecordingRemote
+                                          ? 'Recording… ${controller.remoteRecordSecondsLeft}s'
+                                          : 'Record Remote (15s)',
+                                    ),
                                   ),
                                   OutlinedButton(
                                     onPressed: controller.clearLogs,
@@ -364,7 +548,7 @@ class SettingsScreen extends StatelessWidget {
                       const SizedBox(height: 22),
                       Center(
                         child: Text(
-                          'Treadmill Control v1.1.0 • 100% local, zero tracking • MIT License',
+                          'Treadmill Control v1.2.0 • 100% local, zero tracking • MIT License',
                           textAlign: TextAlign.center,
                           style: Theme.of(context).textTheme.bodySmall?.copyWith(
                                 color: cs.onSurfaceVariant,

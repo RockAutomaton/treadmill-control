@@ -1,5 +1,7 @@
 import '../models/treadmill_types.dart';
 
+enum KingSmithMode { manual, auto }
+
 class KingSmithProtocol {
   static const String serviceUuid = 'FE00';
   static const String notifyUuid = 'FE01';
@@ -11,9 +13,16 @@ class KingSmithProtocol {
   }
 
   static List<int> manualModeCommand() => wrapCommand(0x02, 0x01);
+  static List<int> autoModeCommand() => wrapCommand(0x02, 0x00);
+  static List<int> standbyModeCommand() => wrapCommand(0x02, 0x02);
   static List<int> startCommand() => wrapCommand(0x04, 0x01);
   static List<int> stopCommand() => wrapCommand(0x01, 0x00);
   static List<int> queryStatusCommand() => const [0xF7, 0xA2, 0x00, 0x00, 0xA2, 0xFD];
+
+  static List<int> setMaxSpeedCommand(double kmh) {
+    final value = (kmh * 10.0).round().clamp(10, 120);
+    return wrapCommand(0x03, value);
+  }
 
   static List<int> setSpeedCommand(
     double kmh, {

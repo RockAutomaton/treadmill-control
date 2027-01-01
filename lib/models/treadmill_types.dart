@@ -2,6 +2,9 @@ enum TreadmillProtocol {
   fitShow('FitShow (0xFFF0)', 'FitShow'),
   ftms('FTMS (0x1826)', 'FTMS'),
   kingSmith('KingSmith (0xFE00)', 'KingSmith'),
+  serialFfe0('Serial OEM (0xFFE0)', 'Serial'),
+  sole('Sole / Spirit (ISSC)', 'Sole'),
+  domyos('Domyos / Decathlon', 'Domyos'),
   unknown('Unknown (Inspect)', 'Unknown');
 
   const TreadmillProtocol(this.displayName, this.shortName);
@@ -222,6 +225,7 @@ class TreadmillTelemetry {
     this.distanceMeters = 0,
     this.elapsedSeconds = 0,
     this.calories = 0,
+    this.heartRateBpm,
     this.runState = TreadmillRunState.idle,
   });
 
@@ -230,6 +234,7 @@ class TreadmillTelemetry {
   final double distanceMeters;
   final int elapsedSeconds;
   final int calories;
+  final int? heartRateBpm;
   final TreadmillRunState runState;
 
   TreadmillTelemetry copyWith({
@@ -238,6 +243,8 @@ class TreadmillTelemetry {
     double? distanceMeters,
     int? elapsedSeconds,
     int? calories,
+    int? heartRateBpm,
+    bool clearHeartRate = false,
     TreadmillRunState? runState,
   }) {
     return TreadmillTelemetry(
@@ -246,6 +253,7 @@ class TreadmillTelemetry {
       distanceMeters: distanceMeters ?? this.distanceMeters,
       elapsedSeconds: elapsedSeconds ?? this.elapsedSeconds,
       calories: calories ?? this.calories,
+      heartRateBpm: clearHeartRate ? null : (heartRateBpm ?? this.heartRateBpm),
       runState: runState ?? this.runState,
     );
   }
@@ -330,11 +338,14 @@ String normalizeBleUuid(String uuid) {
 }
 
 class TreadmillDiscovery {
+  static const String heartRateServiceUuid = '180D';
+
   static const Set<String> knownServiceUuids = {
     '1826',
     'FFF0',
     'FE00',
     'FFE0',
+    '49535343-FE7D-4AE5-8FA9-9FAFD205E455',
   };
 
   static const List<String> knownNameKeywords = [
@@ -358,6 +369,20 @@ class TreadmillDiscovery {
     'xm',
     'merach',
     'mobvoi',
+    'sole',
+    'spirit',
+    'xterra',
+    'domyos',
+    't520',
+    't900',
+    'run100',
+    'horizon',
+    'bowflex',
+    'nordictrack',
+    'proform',
+    'lifespan',
+    'homefitness',
+    'ypoo',
   ];
 
   static bool isLikelyTreadmill({

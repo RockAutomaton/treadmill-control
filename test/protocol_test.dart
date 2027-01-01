@@ -1,13 +1,20 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:treadmill_control/models/daily_goal.dart';
+import 'package:treadmill_control/models/device_profile.dart';
 import 'package:treadmill_control/models/treadmill_types.dart';
 import 'package:treadmill_control/models/workout_export.dart';
 import 'package:treadmill_control/models/workout_history.dart';
 import 'package:treadmill_control/models/workout_plan.dart';
 import 'package:treadmill_control/models/workout_session_tracker.dart';
+import 'package:treadmill_control/protocols/domyos_protocol.dart';
 import 'package:treadmill_control/protocols/fitshow_protocol.dart';
 import 'package:treadmill_control/protocols/ftms_protocol.dart';
+import 'package:treadmill_control/protocols/heart_rate_protocol.dart';
 import 'package:treadmill_control/protocols/kingsmith_protocol.dart';
+import 'package:treadmill_control/protocols/protocol_registry.dart';
+import 'package:treadmill_control/protocols/serial_ffe0_protocol.dart';
+import 'package:treadmill_control/protocols/sole_protocol.dart';
 import 'package:treadmill_control/services/treadmill_ble_controller.dart';
 import 'package:treadmill_control/theme/app_theme.dart';
 
@@ -728,6 +735,193 @@ void main() {
       expect(ok.valid, isTrue);
       expect(ok.added, 2);
       expect(ble.visibleHistory.length, before + 2);
+    });
+  });
+
+  group('v1.2.0 Protocols, HR, Profiles & Daily Goals', () {
+    test('KingSmith supports auto, standby, and max speed commands', () {
+      expect(KingSmithProtocol.autoModeCommand(), [0xF7, 0xA2, 0x02, 0x00, 0xA4, 0xFD]);
+      expect(KingSmithProtocol.standbyModeCommand(), [0xF7, 0xA2, 0x02, 0x02, 0xA6, 0xFD]);
+      expect(KingSmithProtocol.setMaxSpeedCommand(6.0), [0xF7, 0xA2, 0x03, 0x3C, 0xE1, 0xFD]);
+    });
+
+    test('SerialFfe0Protocol mirrors FitShow framing on FFE0 UUIDs', () {
+      expect(SerialFfe0Protocol.serviceUuid, 'FFE0');
+      expect(SerialFfe0Protocol.statusPollCommand(), FitShowProtocol.statusPollCommand());
+      expect(SerialFfe0Protocol.startCommand(), FitShowProtocol.startCommand());
+      expect(SerialFfe0Protocol.stopCommand(), FitShowProtocol.stopCommand());
+    });
+
+    test('SoleProtocol encodes commands and decodes device info & workout data', () {
+      expect(SoleProtocol.startCommand(), [0x5B, 0x02, 0x02, 0x02, 0x5D]);
+      expect(SoleProtocol.pauseCommand(), [0x5B, 0x02, 0x02, 0x03, 0x5D]);
+      expect(SoleProtocol.stopCommand(), [0x5B, 0x02, 0x02, 0x04, 0x5D]);
+      expect(SoleProtocol.setSpeedCommand(4.5), [0x5B, 0x02, 0x11, 45, 0x5D]);
+      expect(SoleProtocol.setInclineCommand(6.0), [0x5B, 0x02, 0x12, 6, 0x5D]);
+
+      final info = SoleProtocol.decodeDeviceInfo(
+        SoleProtocol.wrapFrame([0xF0, 0x01, 0x00, 120, 10, 15, 0x00]),
+      );
+      expect(info, isNotNull);
+      expect(info!.speedRange.minKmh, closeTo(1.0, 0.001));
+      expect(info.speedRange.maxKmh, closeTo(12.0, 0.001));
+      expect(info.inclineRange.maxPercent, closeTo(15.0, 0.001));
+
+      final data = SoleProtocol.decodeWorkoutData(
+        SoleProtocol.wrapFrame([0x06, 5, 30, 0x00, 50, 0x00, 42, 128, 45, 6, 0x00]),
+        const TreadmillTelemetry(),
+      );
+      expect(data, isNotNull);
+      expect(data!.elapsedSeconds, 330);
+      expect(data.distanceMeters, closeTo(500, 0.001));
+      expect(data.calories, 42);
+      expect(data.heartRateBpm, 128);
+      expect(data.speedKmh, closeTo(4.5, 0.001));
+      expect(data.inclinePercent, closeTo(6.0, 0.001));
+    });
+
+    test('DomyosProtocol wraps checksums and decodes status frame', () {
+      final target = DomyosProtocol.setTargetCommand(3.5, 4.0);
+      expect(target.first, 0xF0);
+      expect(target[1], 0xAD);
+
+      final status = DomyosProtocol.wrapFrame(
+        [0xBC, 35, 4, 0x01, 0xF4, 0x00, 38, 0x01, 0x2C, 2],
+      );
+      final decoded = DomyosProtocol.decodeStatusFrame(
+        status,
+        const TreadmillTelemetry(),
+      );
+      expect(decoded, isNotNull);
+      expect(decoded!.runState, TreadmillRunState.running);
+      expect(decoded.speedKmh, closeTo(3.5, 0.001));
+      expect(decoded.inclinePercent, closeTo(4.0, 0.001));
+      expect(decoded.distanceMeters, closeTo(500, 0.001));
+      expect(decoded.calories, 38);
+      expect(decoded.elapsedSeconds, 300);
+
+      final corrupted = List<int>.from(status)..[status.length - 1] ^= 0xFF;
+      expect(DomyosProtocol.decodeStatusFrame(corrupted, const TreadmillTelemetry()), isNull);
+    });
+
+    test('HeartRateProtocol decodes 8-bit, 16-bit, contact, RR intervals & zones', () {
+      final s8 = HeartRateProtocol.decodeMeasurement([0x06, 124]);
+      expect(s8!.bpm, 124);
+      expect(s8.sensorContact, isTrue);
+
+      final s16 = HeartRateProtocol.decodeMeasurement([0x15, 0x9C, 0x00, 0x00, 0x04]);
+      expect(s16!.bpm, 156);
+      expect(s16.sensorContact, isFalse);
+      expect(s16.rrIntervalsMs, [1000]);
+
+      expect(HeartRateProtocol.zoneLabel(80), 'Rest');
+      expect(HeartRateProtocol.zoneLabel(105), 'Warm-up');
+      expect(HeartRateProtocol.zoneLabel(125), 'Fat Burn');
+      expect(HeartRateProtocol.zoneLabel(145), 'Cardio');
+      expect(HeartRateProtocol.zoneLabel(170), 'Peak');
+    });
+
+    test('ProtocolRegistry detects and orders all 6 protocols with overrides', () {
+      final huaweiFtms = ProtocolRegistry.detectProtocols(
+        deviceName: 'FS-C3FD07',
+        servicesAndChars: {
+          'FFF0': {'FFF1', 'FFF2'},
+          '1826': {'2AD9', '2ACD', FtmsProtocol.huaweiExtensionUuid},
+        },
+      );
+      expect(huaweiFtms.first, TreadmillProtocol.fitShow);
+      expect(huaweiFtms, contains(TreadmillProtocol.ftms));
+
+      final domyos = ProtocolRegistry.detectProtocols(
+        deviceName: 'Domyos-TC-T900',
+        servicesAndChars: {
+          SoleProtocol.serviceUuid: {SoleProtocol.notifyUuid, SoleProtocol.writeUuid},
+        },
+      );
+      expect(domyos.first, TreadmillProtocol.domyos);
+
+      final soleOverride = ProtocolRegistry.detectProtocols(
+        deviceName: 'Domyos-TC-T900',
+        servicesAndChars: {
+          SoleProtocol.serviceUuid: {SoleProtocol.notifyUuid, SoleProtocol.writeUuid},
+        },
+        preferredProtocol: TreadmillProtocol.sole,
+      );
+      expect(soleOverride.first, TreadmillProtocol.sole);
+    });
+
+    test('DeviceProfile round-trips JSON map', () {
+      const profile = DeviceProfile(
+        deviceId: 'dev_1',
+        preferredProtocol: TreadmillProtocol.sole,
+        hardwareReportsMph: true,
+        forceSoftPause: true,
+        customMaxSpeedKmh: 10.0,
+        disableIncline: true,
+      );
+      final encoded = DeviceProfile.encodeMap({'dev_1': profile});
+      final decoded = DeviceProfile.decodeMap(encoded);
+      expect(decoded['dev_1']?.preferredProtocol, TreadmillProtocol.sole);
+      expect(decoded['dev_1']?.hardwareReportsMph, isTrue);
+      expect(decoded['dev_1']?.forceSoftPause, isTrue);
+      expect(decoded['dev_1']?.customMaxSpeedKmh, closeTo(10.0, 0.001));
+      expect(decoded['dev_1']?.disableIncline, isTrue);
+    });
+
+    test('DailyGoalProgress computes today ring and streaks', () {
+      final now = DateTime(2027, 1, 10, 12, 0);
+      WorkoutSessionRecord mk(int daysAgo, int sec) => WorkoutSessionRecord(
+            id: 'g_${daysAgo}_$sec',
+            startedAt: now.subtract(Duration(days: daysAgo)),
+            endedAt: now.subtract(Duration(days: daysAgo)).add(Duration(seconds: sec)),
+            durationSeconds: sec,
+            distanceMeters: 1000,
+            calories: 50,
+            avgSpeedKmh: 3.0,
+            maxSpeedKmh: 3.5,
+            workoutName: 'Walk',
+          );
+
+      final records = [
+        mk(0, 900), // 15m today (+ active 900s = 30m met!)
+        mk(1, 1800), // 30m yesterday
+        mk(2, 1800), // 30m 2 days ago
+        mk(5, 1800), // older isolated day
+      ];
+
+      final progress = DailyGoalProgress.compute(
+        records,
+        targetMinutes: 30,
+        activeSessionSeconds: 900,
+        now: now,
+      );
+      expect(progress.metToday, isTrue);
+      expect(progress.todayMinutes, 30);
+      expect(progress.progress, closeTo(1.0, 0.001));
+      expect(progress.currentStreakDays, 3);
+      expect(progress.bestStreakDays, 3);
+    });
+
+    test('TCX and CSV include heart rate fields when present', () {
+      final rec = WorkoutSessionRecord(
+        id: 'hr_1',
+        startedAt: DateTime.utc(2027, 1, 8, 9, 0),
+        endedAt: DateTime.utc(2027, 1, 8, 9, 30),
+        durationSeconds: 1800,
+        distanceMeters: 2000,
+        calories: 145,
+        avgSpeedKmh: 4.0,
+        maxSpeedKmh: 4.8,
+        workoutName: 'Zone 2 Walk',
+        avgHeartRateBpm: 126,
+        maxHeartRateBpm: 138,
+      );
+      final tcx = WorkoutExport.toTcx([rec]);
+      expect(tcx, contains('<AverageHeartRateBpm><Value>126</Value></AverageHeartRateBpm>'));
+      expect(tcx, contains('<MaximumHeartRateBpm><Value>138</Value></MaximumHeartRateBpm>'));
+      final csv = WorkoutSessionRecord.toCsv([rec]);
+      expect(csv, contains('avg_hr_bpm,max_hr_bpm'));
+      expect(csv, contains(',126,138'));
     });
   });
 }

@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/treadmill_types.dart';
 import '../models/workout_plan.dart';
+import '../protocols/heart_rate_protocol.dart';
+import '../protocols/kingsmith_protocol.dart';
 import '../services/treadmill_ble_controller.dart';
 import '../theme/app_theme.dart';
 import 'history_view.dart';
@@ -410,6 +412,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Column(
                   children: [
                     _buildGlanceableStatsGrid(context),
+                    if (ble.activeProtocol == TreadmillProtocol.kingSmith &&
+                        ble.isConnected) ...[
+                      const SizedBox(height: 12),
+                      _buildKingSmithModeCard(context),
+                    ],
                     const SizedBox(height: 12),
                     _buildSpeedControlsCard(context),
                     if (ble.inclineRange.isSupported) ...[
@@ -429,6 +436,11 @@ class _HomeScreenState extends State<HomeScreen> {
               _buildPrimaryButtons(context),
               const SizedBox(height: 12),
               _buildGlanceableStatsGrid(context),
+              if (ble.activeProtocol == TreadmillProtocol.kingSmith &&
+                  ble.isConnected) ...[
+                const SizedBox(height: 12),
+                _buildKingSmithModeCard(context),
+              ],
               const SizedBox(height: 12),
               _buildSpeedControlsCard(context),
               if (ble.inclineRange.isSupported) ...[
@@ -1456,7 +1468,97 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ],
         ),
+        if (ble.liveHeartRateBpm != null || ble.isHrConnected) ...[
+          const SizedBox(height: 10),
+          _buildHeartRateCard(context),
+        ],
       ],
+    );
+  }
+
+  Widget _buildHeartRateCard(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final bpm = ble.liveHeartRateBpm;
+    final zone = bpm != null ? HeartRateProtocol.zoneLabel(bpm) : 'Connecting';
+    final heartColor = AppSemanticColors.stopRed(Theme.of(context).brightness);
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        child: Row(
+          children: [
+            Icon(Icons.favorite_rounded, size: 18, color: heartColor),
+            const SizedBox(width: 8),
+            Text(
+              'HEART RATE',
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: cs.onSurfaceVariant,
+                    letterSpacing: 0.7,
+                    fontWeight: FontWeight.w700,
+                  ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: heartColor.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                zone,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  color: heartColor,
+                ),
+              ),
+            ),
+            const Spacer(),
+            Text(
+              bpm != null ? '$bpm bpm' : '-- bpm',
+              style: const TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildKingSmithModeCard(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            Icon(Icons.directions_walk_rounded, size: 17, color: cs.primary),
+            const SizedBox(width: 8),
+            Text(
+              'WalkingPad Mode',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+            ),
+            const Spacer(),
+            SegmentedButton<KingSmithMode>(
+              segments: const [
+                ButtonSegment(value: KingSmithMode.manual, label: Text('Manual')),
+                ButtonSegment(value: KingSmithMode.auto, label: Text('Auto')),
+              ],
+              selected: {ble.kingSmithMode},
+              onSelectionChanged: (s) => ble.setKingSmithMode(s.first),
+              style: const ButtonStyle(
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
