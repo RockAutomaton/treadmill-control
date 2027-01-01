@@ -5,7 +5,9 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/treadmill_types.dart';
+import '../models/workout_plan.dart';
 import '../services/treadmill_ble_controller.dart';
+import 'workout_editor_dialog.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.controller});
@@ -205,6 +207,11 @@ class _HomeScreenState extends State<HomeScreen> {
                                 const SizedBox(height: 12),
                                 _buildReconnectingBanner(context),
                               ],
+                              if (ble.workoutRunner.hasActivePlan ||
+                                  ble.workoutRunner.hasCompleted) ...[
+                                const SizedBox(height: 12),
+                                _buildActiveWorkoutBanner(context),
+                              ],
                               if (ble.lastError != null &&
                                   ble.lastError!.isNotEmpty &&
                                   !ble.isReconnecting) ...[
@@ -235,6 +242,8 @@ class _HomeScreenState extends State<HomeScreen> {
                                         children: [
                                           _buildSpeedControlsCard(context),
                                           const SizedBox(height: 12),
+                                          _buildTimersAndWorkoutsCard(context),
+                                          const SizedBox(height: 12),
                                           _buildSettingsCard(context),
                                         ],
                                       ),
@@ -251,6 +260,8 @@ class _HomeScreenState extends State<HomeScreen> {
                                     _buildSpeedControlsCard(context),
                                     const SizedBox(height: 14),
                                     _buildStatsRow(context),
+                                    const SizedBox(height: 12),
+                                    _buildTimersAndWorkoutsCard(context),
                                     const SizedBox(height: 12),
                                     _buildSettingsCard(context),
                                   ],
@@ -1014,6 +1025,337 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: Theme.of(context).colorScheme.onSurfaceVariant,
                     fontSize: 10.5,
                   ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActiveWorkoutBanner(BuildContext context) {
+    final runner = ble.workoutRunner;
+    final cs = Theme.of(context).colorScheme;
+
+    if (runner.hasCompleted) {
+      return Card(
+        color: const Color(0xFF1E9E68).withValues(alpha: 0.18),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: [
+              const Icon(Icons.check_circle_rounded, color: Color(0xFF2CC58B)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'Workout Complete — ${runner.completedPlanName ?? 'Timer'}',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: ble.dismissWorkoutCompleted,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final plan = runner.activePlan;
+    if (plan == null) return const SizedBox.shrink();
+    final currentSeg = runner.currentSegment;
+    final nextSeg = runner.nextSegment;
+    final isUpcomingSoon =
+        nextSeg != null && runner.segmentRemainingSeconds <= 5;
+    final isBeltRunning = ble.telemetry.runState == TreadmillRunState.running;
+
+    return Card(
+      color: isUpcomingSoon
+          ? Colors.amber.withValues(alpha: 0.16)
+          : cs.primaryContainer.withValues(alpha: 0.35),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.timer_rounded,
+                  size: 18,
+                  color: isUpcomingSoon ? Colors.amber.shade400 : cs.primary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    plan.name,
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                Text(
+                  '${WorkoutRunner.formatDuration(runner.totalRemainingSeconds)} left',
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: cs.primary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: LinearProgressIndicator(
+                value: runner.progress,
+                minHeight: 6,
+                backgroundColor: cs.onSurface.withValues(alpha: 0.1),
+              ),
+            ),
+            if (!plan.isSingleTimer && currentSeg != null) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${runner.currentSegmentIndex + 1}/${plan.segments.length} • ${currentSeg.label} • ${ble.speedUnit.toDisplay(currentSeg.speedKmh).toStringAsFixed(1)} ${ble.speedUnit.label}',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  Text(
+                    WorkoutRunner.formatDuration(runner.segmentRemainingSeconds),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                  ),
+                ],
+              ),
+            ],
+            if (nextSeg != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                isUpcomingSoon
+                    ? 'Switching in ${runner.segmentRemainingSeconds}s → ${nextSeg.label} (${ble.speedUnit.toDisplay(nextSeg.speedKmh).toStringAsFixed(1)} ${ble.speedUnit.label})'
+                    : 'Up next: ${nextSeg.label} (${ble.speedUnit.toDisplay(nextSeg.speedKmh).toStringAsFixed(1)} ${ble.speedUnit.label})',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: isUpcomingSoon
+                          ? Colors.amber.shade300
+                          : cs.onSurfaceVariant,
+                      fontWeight:
+                          isUpcomingSoon ? FontWeight.w700 : FontWeight.w500,
+                    ),
+              ),
+            ],
+            if (!isBeltRunning) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Press Start to begin countdown',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: cs.onSurfaceVariant,
+                    ),
+              ),
+            ],
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (nextSeg != null)
+                  TextButton.icon(
+                    onPressed: ble.skipWorkoutSegment,
+                    icon: const Icon(Icons.skip_next_rounded, size: 16),
+                    label: const Text('Skip'),
+                  ),
+                TextButton.icon(
+                  onPressed: ble.cancelWorkout,
+                  icon: const Icon(Icons.close_rounded, size: 16),
+                  label: const Text('Cancel'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showCustomTimerDialog(BuildContext context) async {
+    final controller = TextEditingController(text: '25');
+    final minutes = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Custom Timer'),
+        content: TextField(
+          controller: controller,
+          keyboardType: TextInputType.number,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'Duration (minutes)',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final parsed = int.tryParse(controller.text.trim());
+              if (parsed != null && parsed > 0) {
+                Navigator.of(dialogContext).pop(parsed);
+              }
+            },
+            child: const Text('Set Timer'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (minutes != null && minutes > 0) {
+      HapticFeedback.selectionClick();
+      await ble.armOrStartQuickTimer(minutes);
+    }
+  }
+
+  Future<void> _openWorkoutEditor({WorkoutPlan? existing}) async {
+    final result = await showDialog<WorkoutPlan>(
+      context: context,
+      builder: (_) => WorkoutEditorDialog(
+        initialPlan: existing,
+        speedUnit: ble.speedUnit,
+        speedRange: ble.speedRange,
+      ),
+    );
+    if (result != null) {
+      ble.saveCustomWorkout(result);
+    }
+  }
+
+  Widget _buildTimersAndWorkoutsCard(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final activeId = ble.workoutRunner.activePlan?.id;
+    const quickMinutes = [10, 15, 20, 30, 45, 60];
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.timer_outlined, size: 18),
+                const SizedBox(width: 8),
+                Text(
+                  'Timers & Interval Workouts',
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ...quickMinutes.map((m) {
+                  final selected = activeId == 'quick_${m}m';
+                  return ChoiceChip(
+                    label: Text('${m}m'),
+                    selected: selected,
+                    onSelected: (_) {
+                      HapticFeedback.selectionClick();
+                      ble.armOrStartQuickTimer(m);
+                    },
+                  );
+                }),
+                ActionChip(
+                  avatar: const Icon(Icons.edit_outlined, size: 15),
+                  label: const Text('Custom…'),
+                  onPressed: () => _showCustomTimerDialog(context),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            ...ble.allWorkouts.map((plan) {
+              final isActive = activeId == plan.id;
+              final speeds = plan.segments.map((s) => ble.speedUnit.toDisplay(s.speedKmh));
+              final minS = speeds.reduce(math.min).toStringAsFixed(1);
+              final maxS = speeds.reduce(math.max).toStringAsFixed(1);
+              final subtitle = plan.isSingleTimer
+                  ? '${plan.formattedTotalDuration} • $minS ${ble.speedUnit.label}'
+                  : '${plan.formattedTotalDuration} • ${plan.segments.length} intervals • $minS–$maxS ${ble.speedUnit.label}';
+
+              return Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                decoration: BoxDecoration(
+                  color: isActive
+                      ? cs.primaryContainer.withValues(alpha: 0.45)
+                      : cs.surfaceContainerHighest.withValues(alpha: 0.35),
+                  borderRadius: BorderRadius.circular(12),
+                  border: isActive
+                      ? Border.all(color: cs.primary.withValues(alpha: 0.5))
+                      : null,
+                ),
+                child: ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+                  title: Text(
+                    plan.name,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(
+                    subtitle,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (!plan.isBuiltIn) ...[
+                        IconButton(
+                          icon: const Icon(Icons.edit_outlined, size: 17),
+                          tooltip: 'Edit',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => _openWorkoutEditor(existing: plan),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.delete_outline_rounded, size: 17),
+                          tooltip: 'Delete',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => ble.deleteCustomWorkout(plan.id),
+                        ),
+                      ],
+                      FilledButton.tonal(
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          ble.armOrStartWorkout(plan);
+                        },
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                        ),
+                        child: Text(isActive ? 'Active' : 'Use'),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+            const SizedBox(height: 4),
+            OutlinedButton.icon(
+              onPressed: () => _openWorkoutEditor(),
+              icon: const Icon(Icons.add_rounded, size: 18),
+              label: const Text('New Interval Workout'),
             ),
           ],
         ),

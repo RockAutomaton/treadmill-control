@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../models/treadmill_types.dart';
+import '../models/workout_plan.dart';
 import '../models/workout_session_tracker.dart';
 import '../protocols/fitshow_protocol.dart';
 import '../protocols/ftms_protocol.dart';
@@ -46,6 +47,7 @@ class TreadmillBleController extends ChangeNotifier {
   static const String _prefKeepScreenAwake = 'keep_screen_awake';
   static const String _prefReleaseWhenIdle = 'release_when_idle';
   static const String _prefThemeMode = 'theme_mode';
+  static const String _prefCustomWorkouts = 'custom_workouts';
   static const List<int> _reconnectDelaysSec = [1, 2, 4, 8, 12, 15];
   static const Duration _watchdogTimeout = Duration(seconds: 5);
   static const Duration _idleReleaseTimeout = Duration(minutes: 2);
@@ -75,6 +77,9 @@ class TreadmillBleController extends ChangeNotifier {
   SpeedUnit speedUnit = SpeedUnit.kmh;
   List<GattServiceInfo> discoveredGatt = [];
   Map<String, String> readableCharacteristics = {};
+  final WorkoutRunner workoutRunner = WorkoutRunner();
+  List<WorkoutPlan> customWorkouts = [];
+  List<WorkoutPlan> get allWorkouts => [...WorkoutPlan.builtInPlans, ...customWorkouts];
   List<BleLogEntry> logs = [];
   String? lastError;
 
@@ -92,6 +97,7 @@ class TreadmillBleController extends ChangeNotifier {
   SharedPreferences? _prefs;
   Timer? _pollTimer;
   Timer? _clockTickTimer;
+  Timer? _workoutTimer;
   Timer? _fitShowStartFallbackTimer;
   Timer? _fitShowPauseFallbackTimer;
   Timer? _ftmsStartFallbackTimer;
@@ -146,6 +152,7 @@ class TreadmillBleController extends ChangeNotifier {
     autoReconnect = _prefs?.getBool(_prefAutoReconnect) ?? true;
     releaseWhenIdle = _prefs?.getBool(_prefReleaseWhenIdle) ?? false;
     keepScreenAwake = _prefs?.getBool(_prefKeepScreenAwake) ?? true;
+    customWorkouts = WorkoutPlan.decodeList(_prefs?.getString(_prefCustomWorkouts));
     final storedTheme = _prefs?.getString(_prefThemeMode);
     themeMode = switch (storedTheme) {
       'dark' => ThemeMode.dark,
@@ -307,10 +314,46 @@ class TreadmillBleController extends ChangeNotifier {
     });
   }
 
+  void _syncWorkoutTimer() {
+    final shouldRun = workoutRunner.hasActivePlan && isConnected;
+    if (!shouldRun) {
+      _workoutTimer?.cancel();
+      _workoutTimer = null;
+      return;
+    }
+    if (_workoutTimer != null) return;
+    _workoutTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      final isRunning =
+          telemetry.runState == TreadmillRunState.running && !_session.isSoftPaused;
+      final res = workoutRunner.tick(isBeltRunning: isRunning);
+      switch (res.event) {
+        case WorkoutTickEvent.none:
+          if (isRunning) _notify();
+        case WorkoutTickEvent.segmentChanged:
+          final seg = res.newSegment!;
+          HapticFeedback.mediumImpact();
+          _log(
+            'INFO',
+            'Interval → ${seg.label} (${seg.speedKmh.toStringAsFixed(1)} km/h)',
+          );
+          unawaited(setSpeed(seg.speedKmh));
+          _notify();
+        case WorkoutTickEvent.completed:
+          HapticFeedback.heavyImpact();
+          _log(
+            'INFO',
+            'Workout completed: ${workoutRunner.completedPlanName}; stopping treadmill',
+          );
+          unawaited(stop(preserveWorkoutCompletion: true));
+      }
+    });
+  }
+
   void _notify() {
     _syncWakelock();
     _syncIdleReleaseTimer();
     _syncClockTicker();
+    _syncWorkoutTimer();
     if (!_disposed) {
       notifyListeners();
     }
@@ -321,6 +364,78 @@ class TreadmillBleController extends ChangeNotifier {
     if (logs.length > _maxLogEntries) {
       logs.removeRange(0, logs.length - _maxLogEntries);
     }
+  }
+
+  void saveCustomWorkout(WorkoutPlan plan) {
+    final idx = customWorkouts.indexWhere((w) => w.id == plan.id);
+    if (idx >= 0) {
+      customWorkouts[idx] = plan;
+    } else {
+      customWorkouts.add(plan);
+    }
+    unawaited(_prefs?.setString(_prefCustomWorkouts, WorkoutPlan.encodeList(customWorkouts)));
+    _log('INFO', 'Saved workout: ${plan.name}');
+    _notify();
+  }
+
+  void deleteCustomWorkout(String id) {
+    customWorkouts.removeWhere((w) => w.id == id);
+    if (workoutRunner.activePlan?.id == id) {
+      workoutRunner.clear();
+    }
+    unawaited(_prefs?.setString(_prefCustomWorkouts, WorkoutPlan.encodeList(customWorkouts)));
+    _log('INFO', 'Deleted workout');
+    _notify();
+  }
+
+  Future<void> armOrStartWorkout(WorkoutPlan plan) async {
+    workoutRunner.load(plan);
+    final firstSpeed = speedRange.clamp(plan.segments.first.speedKmh);
+    final alreadyRunning =
+        isConnected && telemetry.runState == TreadmillRunState.running;
+    if (!alreadyRunning || !plan.isSingleTimer) {
+      targetSpeedKmh = (firstSpeed * 10.0).round() / 10.0;
+    }
+    _log('INFO', 'Loaded workout: ${plan.name} (${plan.formattedTotalDuration})');
+    _notify();
+    if (alreadyRunning && !plan.isSingleTimer) {
+      await setSpeed(targetSpeedKmh);
+    }
+  }
+
+  Future<void> armOrStartQuickTimer(int minutes) async {
+    final speed = (isConnected &&
+            telemetry.runState == TreadmillRunState.running &&
+            telemetry.speedKmh >= speedRange.minKmh)
+        ? telemetry.speedKmh
+        : targetSpeedKmh;
+    await armOrStartWorkout(
+      WorkoutPlan.quickTimer(minutes: minutes, speedKmh: speed),
+    );
+  }
+
+  Future<void> skipWorkoutSegment() async {
+    final next = workoutRunner.skipToNextSegment();
+    if (next == null) return;
+    targetSpeedKmh = (speedRange.clamp(next.speedKmh) * 10.0).round() / 10.0;
+    _log('INFO', 'Skipped to interval: ${next.label} (${targetSpeedKmh.toStringAsFixed(1)} km/h)');
+    _notify();
+    if (isConnected && telemetry.runState == TreadmillRunState.running) {
+      await setSpeed(targetSpeedKmh);
+    }
+  }
+
+  void cancelWorkout() {
+    workoutRunner.clear();
+    _workoutTimer?.cancel();
+    _workoutTimer = null;
+    _log('INFO', 'Cancelled workout timer');
+    _notify();
+  }
+
+  void dismissWorkoutCompleted() {
+    workoutRunner.clear();
+    _notify();
   }
 
   void clearLogs() {
@@ -574,6 +689,8 @@ class TreadmillBleController extends ChangeNotifier {
     _pollTimer = null;
     _clockTickTimer?.cancel();
     _clockTickTimer = null;
+    _workoutTimer?.cancel();
+    _workoutTimer = null;
     _fitShowStartFallbackTimer?.cancel();
     _fitShowStartFallbackTimer = null;
     _fitShowPauseFallbackTimer?.cancel();
@@ -685,6 +802,7 @@ class TreadmillBleController extends ChangeNotifier {
     _pendingFtmsStart = false;
     _fitShowSupportsPauseV11 = false;
     _session.reset();
+    workoutRunner.clear();
     _fitShowHardwarePauseUnsupported = false;
     _fitShowPauseStage = 0;
     _pausedResumeSpeedKmh = null;
@@ -697,6 +815,8 @@ class TreadmillBleController extends ChangeNotifier {
     _pollTimer = null;
     _clockTickTimer?.cancel();
     _clockTickTimer = null;
+    _workoutTimer?.cancel();
+    _workoutTimer = null;
     _fitShowStartFallbackTimer?.cancel();
     _fitShowStartFallbackTimer = null;
     _fitShowPauseFallbackTimer?.cancel();
@@ -898,6 +1018,13 @@ class TreadmillBleController extends ChangeNotifier {
             targetSpeedKmh = speedRange.clamp(_pausedResumeSpeedKmh!);
             _pausedResumeSpeedKmh = null;
           }
+        } else if (workoutRunner.hasActivePlan &&
+            workoutRunner.currentSegment != null &&
+            !workoutRunner.activePlan!.isSingleTimer) {
+          targetSpeedKmh =
+              (speedRange.clamp(workoutRunner.currentSegment!.speedKmh) * 10.0)
+                  .round() /
+              10.0;
         }
         final shouldResume = !wasSoftPaused &&
             telemetry.runState == TreadmillRunState.paused &&
@@ -1138,7 +1265,7 @@ class TreadmillBleController extends ChangeNotifier {
     );
   }
 
-  Future<void> stop() async {
+  Future<void> stop({bool preserveWorkoutCompletion = false}) async {
     if (!isConnected) return;
     _pendingFtmsStart = false;
     _ftmsStartFallbackTimer?.cancel();
@@ -1147,6 +1274,9 @@ class TreadmillBleController extends ChangeNotifier {
     _fitShowPauseFallbackTimer = null;
     _fitShowPauseStage = 0;
     _session.reset();
+    if (!preserveWorkoutCompletion) {
+      workoutRunner.clear();
+    }
     _pausedResumeSpeedKmh = null;
     _fitShowPendingTargetSpeedKmh = null;
     telemetry = const TreadmillTelemetry(runState: TreadmillRunState.stopping);

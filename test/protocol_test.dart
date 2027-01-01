@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:treadmill_control/models/treadmill_types.dart';
+import 'package:treadmill_control/models/workout_plan.dart';
 import 'package:treadmill_control/models/workout_session_tracker.dart';
 import 'package:treadmill_control/protocols/fitshow_protocol.dart';
 import 'package:treadmill_control/protocols/ftms_protocol.dart';
@@ -273,6 +274,68 @@ void main() {
       final ticked = tracker.tick(state, now: t0.add(const Duration(seconds: 7)));
       expect(ticked, isNotNull);
       expect(ticked!.elapsedSeconds, 7);
+    });
+  });
+
+  group('WorkoutPlan & WorkoutRunner', () {
+    test('round-trips JSON serialization and creates quick timers', () {
+      final quick = WorkoutPlan.quickTimer(minutes: 30, speedKmh: 2.5);
+      expect(quick.totalDurationSeconds, 1800);
+      expect(quick.isSingleTimer, isTrue);
+
+      final encoded = WorkoutPlan.encodeList([quick]);
+      final decoded = WorkoutPlan.decodeList(encoded);
+      expect(decoded.length, 1);
+      expect(decoded.first.name, '30 min Timer');
+      expect(decoded.first.segments.first.durationSeconds, 1800);
+      expect(decoded.first.segments.first.speedKmh, closeTo(2.5, 0.001));
+    });
+
+    test('ticks only when belt is running, transitions intervals, and completes', () {
+      const plan = WorkoutPlan(
+        id: 'test_intervals',
+        name: 'Test Intervals',
+        segments: [
+          WorkoutSegment(label: 'Warm-up', durationSeconds: 2, speedKmh: 2.0),
+          WorkoutSegment(label: 'Brisk', durationSeconds: 2, speedKmh: 4.0),
+        ],
+      );
+
+      final runner = WorkoutRunner()..load(plan);
+      expect(runner.totalRemainingSeconds, 4);
+      expect(runner.progress, closeTo(0.0, 0.001));
+
+      // Does not count down while belt is stopped/paused
+      expect(runner.tick(isBeltRunning: false).event, WorkoutTickEvent.none);
+      expect(runner.totalRemainingSeconds, 4);
+
+      expect(runner.tick(isBeltRunning: true).event, WorkoutTickEvent.none);
+      expect(runner.totalRemainingSeconds, 3);
+
+      final transition = runner.tick(isBeltRunning: true);
+      expect(transition.event, WorkoutTickEvent.segmentChanged);
+      expect(transition.newSegment!.label, 'Brisk');
+      expect(transition.newSegment!.speedKmh, closeTo(4.0, 0.001));
+      expect(runner.currentSegmentIndex, 1);
+      expect(runner.totalRemainingSeconds, 2);
+
+      expect(runner.tick(isBeltRunning: true).event, WorkoutTickEvent.none);
+      final done = runner.tick(isBeltRunning: true);
+      expect(done.event, WorkoutTickEvent.completed);
+      expect(runner.hasActivePlan, isFalse);
+      expect(runner.hasCompleted, isTrue);
+      expect(runner.completedPlanName, 'Test Intervals');
+    });
+
+    test('skipToNextSegment advances cleanly and returns null on last', () {
+      final runner = WorkoutRunner()..load(WorkoutPlan.builtInPlans[1]);
+      final next = runner.skipToNextSegment();
+      expect(next, isNotNull);
+      expect(runner.currentSegmentIndex, 1);
+
+      while (runner.skipToNextSegment() != null) {}
+      expect(runner.currentSegmentIndex, WorkoutPlan.builtInPlans[1].segments.length - 1);
+      expect(runner.skipToNextSegment(), isNull);
     });
   });
 }
